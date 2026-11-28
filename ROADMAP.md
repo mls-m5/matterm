@@ -59,7 +59,7 @@ The renderer, terminal model, and protocol/OS adapters remain separately usable.
 - [x] Use optional Fontconfig system font fallback on Linux for missing glyphs, including Braille.
 - [x] Verify the Fontconfig-enabled build and Braille fallback with installed system fonts.
 - [x] Reproduce and fix an SDL_ttf `Text has zero width` exit: U+00AD soft hyphen has nonempty glyph metrics but zero rendered text width with DejaVu/SDL_ttf 2.20.1. The atlas now measures the selected font/style before rasterizing and caches zero-width text as an empty glyph, preserving advance and other error propagation. Regression tests cover styles, caching and atlas failures. The exact trigger of the original session is unconfirmed; see `docs/tasks/zero-width-glyph.md`.
-- [ ] Wide cells, combining clusters, shaping, and system font fallback on other platforms.
+- [ ] Wide cells, combining clusters, shaping, and system font fallback on other platforms. Parked by the owner (2026-11-28): the analysis, levels and the tests to write first are in [docs/tasks/wide-characters.md](docs/tasks/wide-characters.md) (the model gives every code point one cell; Japanese text and combining marks misplace the cursor).
 
 ## 4. POSIX PTY Adapter (Implemented on Linux)
 
