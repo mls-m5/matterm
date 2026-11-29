@@ -7,6 +7,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <fcntl.h>
+#include <poll.h>
 #include <pty.h>
 #include <stdexcept>
 #include <sys/ioctl.h>
@@ -18,6 +19,13 @@
 #include <unistd.h>
 
 extern char **environ;
+
+#ifndef SYS_pidfd_open
+#define SYS_pidfd_open 434
+#endif
+#ifndef SYS_pidfd_send_signal
+#define SYS_pidfd_send_signal 424
+#endif
 
 namespace {
 struct Fd {
@@ -111,8 +119,57 @@ struct PtyProcess::Impl {
     Fd master;
     pid_t child = -1;
     std::optional<ExitStatus> status;
+    // Adopted (handed over): not our child. The pidfd, when there is one, says
+    // when it ended; without one only the PTY's EOF and kill(pid, 0) can.
+    bool adopted = false;
+    Fd pidfd;
+
+    std::optional<ExitStatus> adoptedEnd() noexcept {
+        if (status || child <= 0) {
+            return status;
+        }
+        if (pidfd.value >= 0) {
+            pollfd p{pidfd.value, POLLIN, 0};
+            if (::poll(&p, 1, 0) > 0) {
+                status = ExitStatus{};
+            }
+        }
+        else if (::kill(child, 0) < 0 && errno == ESRCH) {
+            status = ExitStatus{};
+        }
+        return status;
+    }
+    void signalLeader(int signal) noexcept {
+        if (adopted && pidfd.value >= 0) {
+            ::syscall(SYS_pidfd_send_signal, pidfd.value, signal, nullptr, 0u);
+        }
+        else {
+            ::kill(child, signal);
+        }
+    }
+    void terminateAdopted() noexcept {
+        master.close();
+        if (child <= 0 || adoptedEnd()) {
+            return;
+        }
+        ::kill(-child, SIGHUP);
+        signalLeader(SIGHUP);
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+        while (!adoptedEnd() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        if (!status) {
+            ::kill(-child, SIGKILL);
+            signalLeader(SIGKILL);
+            status = ExitStatus{};
+        }
+    }
 
     std::optional<ExitStatus> reap() noexcept {
+        if (adopted) {
+            return adoptedEnd();
+        }
         if (status || child <= 0) {
             return status;
         }
@@ -128,6 +185,10 @@ struct PtyProcess::Impl {
         return status;
     }
     void terminate() noexcept {
+        if (adopted) {
+            terminateAdopted();
+            return;
+        }
         master.close();
         if (child <= 0 || reap()) {
             return;
@@ -315,7 +376,48 @@ PtyProcess::PtyProcess(
                  workingDirectory,
                  extraEnvironment);
 }
+PtyProcess::PtyProcess()
+    : impl_(std::make_unique<Impl>()) {}
 PtyProcess::~PtyProcess() = default;
+std::unique_ptr<PtyProcess> PtyProcess::adopt(int master, int pid, int pidfd) {
+    std::unique_ptr<PtyProcess> result(new PtyProcess());
+    result->impl_->master.value = master;
+    result->impl_->pidfd.value = pidfd;
+    result->impl_->child = pid;
+    result->impl_->adopted = true;
+    if (master >= 0) {
+        const int flags = ::fcntl(master, F_GETFL);
+        if (flags >= 0) {
+            (void)::fcntl(master, F_SETFL, flags | O_NONBLOCK);
+        }
+        (void)::fcntl(master, F_SETFD, FD_CLOEXEC);
+    }
+    if (pidfd >= 0) {
+        (void)::fcntl(pidfd, F_SETFD, FD_CLOEXEC);
+    }
+    return result;
+}
+int PtyProcess::openPidfd() const noexcept {
+    if (impl_->child <= 0 || impl_->status) {
+        return -1;
+    }
+    if (impl_->adopted) {
+        return impl_->pidfd.value >= 0
+                   ? ::fcntl(impl_->pidfd.value, F_DUPFD_CLOEXEC, 0)
+                   : -1;
+    }
+    const long fd = ::syscall(SYS_pidfd_open, impl_->child, 0u);
+    if (fd >= 0) {
+        (void)::fcntl(int(fd), F_SETFD, FD_CLOEXEC);
+    }
+    return fd >= 0 ? int(fd) : -1;
+}
+void PtyProcess::release() noexcept {
+    impl_->master.close();
+    impl_->pidfd.close();
+    impl_->child = -1; // Nothing to signal or reap any more.
+    impl_->status = ExitStatus{};
+}
 PtyProcess::ReadResult PtyProcess::read(char *buffer, std::size_t capacity) {
     if (capacity == 0 || !buffer) {
         throw std::invalid_argument("PTY read requires a buffer");
@@ -387,6 +489,8 @@ void PtyProcess::resize(int columns,
 std::optional<PtyProcess::ExitStatus> PtyProcess::peekExit() {
     if (impl_->status)
         return impl_->status;
+    if (impl_->adopted)
+        return impl_->adoptedEnd(); // Never ours to keep unreaped.
     siginfo_t info{};
     if (::waitid(P_PID, impl_->child, &info, WEXITED | WNOHANG | WNOWAIT) ==
             0 &&

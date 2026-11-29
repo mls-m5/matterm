@@ -3,6 +3,8 @@
 #include "serversession.h"
 #include <functional>
 #include <memory>
+#include <optional>
+#include <string>
 #include <vector>
 
 namespace server {
@@ -53,6 +55,19 @@ public:
     int foregroundProcessGroup() const noexcept {
         return process_ ? process_->foregroundProcessGroup() : 0;
     }
+    // Handing the program over to another daemon (docs/tasks/daemon-handover.md).
+    struct HandOff {
+        int master = -1; // Ours: send a copy, do not close.
+        int pidfd = -1;  // A new one for the receiver: the caller closes it.
+        int pid = 0;
+        std::string input; // Accepted from the client, not yet written.
+    };
+    // Nothing while the program is not running or is being ended.
+    std::optional<HandOff> handOff() const;
+    // After the handover: let go of the program without signalling it.
+    void release() noexcept;
+    // A program handed over by another daemon, with the input it had queued.
+    void adopt(std::unique_ptr<PtyProcess> process, std::string input);
 
 private:
     // HUP the group now and SIGKILL it after the grace period. The leader stays

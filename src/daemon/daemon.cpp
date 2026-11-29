@@ -3,6 +3,7 @@
 
 #include "control.h"
 #include "framing.h"
+#include "handover.h"
 #include "message.h"
 #include "paneprobe.h"
 #include "previewcache.h"
@@ -20,6 +21,7 @@
 #include <cstring>
 #include <deque>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -64,6 +66,16 @@ struct Daemon::Impl : std::enable_shared_from_this<Impl> {
     DaemonConfig config;
     net::io_context ioc;
     std::optional<stream::acceptor> acceptor;
+    // Sockets of daemons this one took over (docs/tasks/daemon-handover.md):
+    // they keep answering, and their lock files stay held so that nobody else
+    // takes their names.
+    struct Alias {
+        std::unique_ptr<stream::acceptor> acceptor;
+        std::string path;
+        int lockFd = -1;
+    };
+    std::vector<Alias> aliases;
+    std::size_t adopted = 0; // Terminals taken over at the start.
     std::optional<net::steady_timer> pump;
     PreviewCache previews;
     std::optional<net::steady_timer> previewTimer;
@@ -97,13 +109,22 @@ struct Daemon::Impl : std::enable_shared_from_this<Impl> {
     ~Impl() {
         if (socketBound) ::unlink(config.socketPath.c_str());
         if (lockFd >= 0) ::close(lockFd);
+        for (auto &a : aliases) {
+            if (!handedOver) ::unlink(a.path.c_str());
+            if (a.lockFd >= 0) ::close(a.lockFd);
+        }
     }
 
     bool start(std::string &error);
-    void accept();
+    bool takeOver(std::string &error);
+    bool bindOwn(std::string &error);
+    bool serve();
+    void giveAway(const std::shared_ptr<Connection> &to);
+    void accept(stream::acceptor &on);
     void schedulePump();
     void schedulePreviewExpiry();
     void finish(ExitReason why);
+    bool handedOver = false; // Our sockets and programs belong to another daemon now.
     // A session stopped being shared: whoever the web server attached to it is dropped.
     void cutExposed(const std::string &id);
     std::uint32_t liveSessions() const { return std::uint32_t(registry->list().size()); }
@@ -157,7 +178,7 @@ private:
                 self->kill();
                 return;
             }
-            if (!self->dead_ && !self->closing_) self->read();
+            if (!self->dead_ && !self->closing_ && !self->handingOver_) self->read();
         });
     }
     void onFrame(std::string_view frame) {
@@ -248,7 +269,8 @@ private:
         if (mode_ == Mode::Control &&
             peerVersion_ > d_.config.version.breaking &&
             !std::holds_alternative<GetStatus>(*request) &&
-            !std::holds_alternative<Shutdown>(*request)) {
+            !std::holds_alternative<Shutdown>(*request) &&
+            !std::holds_alternative<HandOver>(*request)) {
             controlError(ControlErrorCode::BadMessage,
                          "incompatible control version: this daemon is " +
                              toString(d_.config.version) +
@@ -482,6 +504,35 @@ private:
         flushIfIdle();
     }
 
+    void handle(const HandOver &m) {
+        if (mode_ != Mode::Control) {
+            controlError(ControlErrorCode::BadMessage,
+                         "not available to this connection");
+            closeAfterFlush();
+            return;
+        }
+        if (d_.shutdownPending || d_.stopping) {
+            controlError(ControlErrorCode::Busy, "shutting down");
+            return;
+        }
+        if (m.minVersion > handover::kVersion ||
+            m.maxVersion < handover::kVersion) {
+            controlError(ControlErrorCode::BadMessage,
+                         "no common handover version (this daemon writes " +
+                             std::to_string(handover::kVersion) + ")");
+            closeAfterFlush();
+            return;
+        }
+        // From here the connection carries records, written blocking once
+        // the reply has gone out; nothing more is read from it by asio.
+        handingOver_ = true;
+        reply(HandOverReady{handover::kVersion});
+        onFlushed_ = [self = shared_from_this()] {
+            self->d_.giveAway(self);
+        };
+        flushIfIdle();
+    }
+
     template <class M>
     void reply(const M &message) {
         std::string bytes;
@@ -608,6 +659,7 @@ private:
     std::uint16_t peerVersion_ = 2; // What the client said in its hello; below 3 it gets no names.
     bool counted_ = false;
     bool exposedAttach_ = false;
+    bool handingOver_ = false; // After HandOverReady: records, not frames.
     bool writing_ = false;
     bool closing_ = false;
     bool dead_ = false;
@@ -637,6 +689,18 @@ bool Daemon::Impl::start(std::string &error) {
             return false;
         }
     }
+    registry = std::make_unique<server::SessionRegistry>(config.registry, config.process, protocol::SessionConfig{});
+    if (!config.takeOverFrom.empty() && !takeOver(error)) {
+        return false;
+    }
+    if (!socketBound && !bindOwn(error)) {
+        return false;
+    }
+    return serve();
+}
+
+bool Daemon::Impl::bindOwn(std::string &error) {
+    const auto &path = config.socketPath;
     // O_NOFOLLOW: a symlink planted as the lock file must not make us truncate its target.
     lockFd = ::open((path + ".lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (lockFd < 0) {
@@ -688,7 +752,10 @@ bool Daemon::Impl::start(std::string &error) {
         error = std::string("cannot listen on ") + path + ": " + e.what();
         return false;
     }
-    registry = std::make_unique<server::SessionRegistry>(config.registry, config.process, protocol::SessionConfig{});
+    return true;
+}
+
+bool Daemon::Impl::serve() {
     perfLog.emplace(config.perfLogPath, "daemon");
     if (!perfLog->error().empty())
         (void)std::fprintf(stderr,
@@ -705,13 +772,324 @@ bool Daemon::Impl::start(std::string &error) {
         if (!ec) finish(ExitReason::Stopped);
     });
     idleSince = Clock::now();
-    accept();
+    accept(*acceptor);
+    for (auto &a : aliases)
+        accept(*a.acceptor);
     schedulePump();
     return true;
 }
 
-void Daemon::Impl::accept() {
-    acceptor->async_accept([this](const boost::system::error_code &ec, stream::socket socket) {
+namespace {
+using Deadline = handover::Deadline;
+bool waitFd(int fd, short events, Deadline deadline) {
+    for (;;) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (left.count() <= 0)
+            return false;
+        pollfd p{fd, events, 0};
+        const int n = ::poll(&p, 1, int(std::min<long long>(left.count(), 60000)));
+        if (n > 0)
+            return true;
+        if (n < 0 && errno != EINTR)
+            return false;
+    }
+}
+bool writeExact(int fd, std::string_view data, Deadline deadline) {
+    while (!data.empty()) {
+        if (!waitFd(fd, POLLOUT, deadline))
+            return false;
+        const auto n = ::send(fd, data.data(), data.size(), MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR || errno == EAGAIN)
+                continue;
+            return false;
+        }
+        data.remove_prefix(std::size_t(n));
+    }
+    return true;
+}
+bool readExact(int fd, char *out, std::size_t size, Deadline deadline) {
+    std::size_t got = 0;
+    while (got < size) {
+        if (!waitFd(fd, POLLIN, deadline))
+            return false;
+        const auto n = ::recv(fd, out + got, size - got, 0);
+        if (n == 0)
+            return false;
+        if (n < 0) {
+            if (errno == EINTR || errno == EAGAIN)
+                continue;
+            return false;
+        }
+        got += std::size_t(n);
+    }
+    return true;
+}
+bool sendRequest(int fd, const ControlRequest &m, Deadline deadline) {
+    std::string payload, frame;
+    return encode(m, payload) && encodeFrame(payload, frame) &&
+           writeExact(fd, frame, deadline);
+}
+// Reads exactly one frame, never a byte of what follows (handover records).
+std::optional<ControlReply> readReply(int fd, Deadline deadline) {
+    unsigned char length[4];
+    if (!readExact(fd, reinterpret_cast<char *>(length), 4, deadline))
+        return std::nullopt;
+    const std::size_t n = (std::size_t(length[0]) << 24) | (std::size_t(length[1]) << 16) |
+                          (std::size_t(length[2]) << 8) | std::size_t(length[3]);
+    if (n == 0 || n > kMaxFrame)
+        return std::nullopt;
+    std::string payload(n, '\0');
+    if (!readExact(fd, payload.data(), n, deadline))
+        return std::nullopt;
+    return decodeReply(payload);
+}
+void writePid(int lockFd) {
+    const auto pid = std::to_string(getpid()) + "\n";
+    if (::ftruncate(lockFd, 0) == 0) {
+        [[maybe_unused]] const auto written = ::pwrite(lockFd, pid.data(), pid.size(), 0);
+    }
+}
+} // namespace
+
+// The receiving side of a handover (docs/tasks/daemon-handover.md): before we
+// listen, the daemon on config.takeOverFrom sends us its terminals and its
+// sockets. Until we answer Taken nothing has changed for it; any failure here
+// lets go of what we received (never signalling a program) and leaves the old
+// daemon serving.
+bool Daemon::Impl::takeOver(std::string &error) {
+    const auto &from = config.takeOverFrom;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    if (from.size() >= sizeof address.sun_path) {
+        error = "--take-over: socket path too long";
+        return false;
+    }
+    std::memcpy(address.sun_path, from.data(), from.size());
+    struct Socket {
+        int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        ~Socket() {
+            if (fd >= 0)
+                ::close(fd);
+        }
+    } sock;
+    if (sock.fd < 0 ||
+        ::connect(sock.fd, reinterpret_cast<sockaddr *>(&address), sizeof address) != 0) {
+        error = "no daemon to take over on " + from;
+        return false;
+    }
+    const int fd = sock.fd;
+    if (!sendRequest(fd, ControlHello{kControlVersion}, deadline)) {
+        error = "the daemon on " + from + " did not answer";
+        return false;
+    }
+    const auto welcome = readReply(fd, deadline);
+    if (!welcome || !std::holds_alternative<ControlWelcome>(*welcome)) {
+        error = "the daemon on " + from + " did not answer";
+        return false;
+    }
+    if (!sendRequest(fd, HandOver{handover::kVersion, handover::kVersion}, deadline)) {
+        error = "the daemon on " + from + " went away";
+        return false;
+    }
+    const auto ready = readReply(fd, deadline);
+    if (!ready || !std::holds_alternative<HandOverReady>(*ready)) {
+        const auto *e = ready ? std::get_if<ControlError>(&*ready) : nullptr;
+        if (e && e->code == ControlErrorCode::BadMessage &&
+            e->reason == "bad control message")
+            error = "the daemon on " + from +
+                    " is older than 1.3.6 and cannot hand its terminals over (stop it once with "
+                    "matmux --daemon-stop)";
+        else
+            error = "the daemon on " + from + " did not hand over" +
+                    (e ? ": " + e->reason : std::string());
+        return false;
+    }
+    struct Inherited {
+        std::string path;
+        int listen = -1, lock = -1;
+    };
+    std::vector<Inherited> listeners;
+    std::vector<std::pair<std::string, std::uint64_t>> adoptedIds;
+    std::vector<std::string> ids;
+    const auto giveBack = [&] {
+        registry->releaseHandedOver(ids); // Our copies only; the old daemon keeps them.
+        for (auto &l : listeners) {
+            if (l.listen >= 0)
+                ::close(l.listen);
+            if (l.lock >= 0)
+                ::close(l.lock);
+        }
+    };
+    std::string why;
+    for (bool ended = false; !ended;) {
+        auto record = handover::receive(fd, deadline, why);
+        if (!record) {
+            giveBack();
+            error = "the handover from " + from + " broke off" + (why.empty() ? "" : ": " + why);
+            return false;
+        }
+        switch (handover::Type(record->type)) {
+        case handover::Type::Listener: {
+            const auto m = handover::decodeListener(record->payload);
+            Inherited l{m ? m->socketPath : std::string(), record->fds.take(0), record->fds.take(1)};
+            listeners.push_back(l);
+            if (!m || l.listen < 0 || l.lock < 0) {
+                giveBack();
+                error = "the handover from " + from + " sent a bad socket";
+                return false;
+            }
+            break;
+        }
+        case handover::Type::Terminal: {
+            const auto m = handover::decodeTerminal(record->payload);
+            const int master = record->fds.take(0);
+            const int pidfd = record->fds.take(1);
+            if (!m || master < 0 || m->pid == 0) {
+                if (master >= 0)
+                    ::close(master);
+                if (pidfd >= 0)
+                    ::close(pidfd);
+                giveBack();
+                error = "the handover from " + from + " sent a bad terminal";
+                return false;
+            }
+            auto process = PtyProcess::adopt(master, int(m->pid), pidfd);
+            if (!registry->adopt(m->id, m->name, m->shared, std::move(process), m->input,
+                                 m->replayStart, timeNow())) {
+                giveBack();
+                error = "the handover from " + from + " sent a terminal that cannot be taken";
+                return false;
+            }
+            ids.push_back(m->id);
+            adoptedIds.emplace_back(m->id, m->ringEnd);
+            break;
+        }
+        case handover::Type::Replay: {
+            if (const auto m = handover::decodeReplay(record->payload))
+                registry->appendReplay(m->id, m->offset, m->timestamp, m->bytes);
+            break;
+        }
+        case handover::Type::End:
+            ended = true;
+            break;
+        default:
+            break; // Begin, and whatever a later version 1 adds.
+        }
+    }
+    for (const auto &[id, end] : adoptedIds)
+        registry->finishAdopt(id, end);
+    if (!handover::send(fd, handover::Type::Taken, {}, {}, deadline, why)) {
+        giveBack();
+        error = "the handover from " + from + " broke off: " + why;
+        return false;
+    }
+    for (auto &l : listeners) {
+        writePid(l.lock);
+        auto a = std::make_unique<stream::acceptor>(ioc);
+        boost::system::error_code ec;
+        a->assign(stream(), l.listen, ec);
+        if (ec) {
+            ::close(l.listen);
+            ::close(l.lock);
+            continue;
+        }
+        if (l.path == config.socketPath && !socketBound) {
+            acceptor.emplace(std::move(*a));
+            lockFd = l.lock;
+            socketBound = true;
+        }
+        else {
+            aliases.push_back({std::move(a), l.path, l.lock});
+        }
+    }
+    // Wait until the old daemon has let go (it closes the connection as it exits).
+    char byte;
+    (void)readExact(fd, &byte, 1, std::chrono::steady_clock::now() + std::chrono::seconds(5));
+    adopted = ids.size();
+    return true;
+}
+
+// The giving side: called once HandOverReady has reached the asker. Blocks the
+// loop while it sends (nothing is read from or written to the terminals
+// meanwhile, so nothing can get lost between the two daemons).
+void Daemon::Impl::giveAway(const std::shared_ptr<Connection> &to) {
+    if (stopping || !acceptor)
+        return to->kill();
+    const int fd = to->socket_.native_handle();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    std::string why;
+    auto sessions = registry->handOffs();
+    std::vector<std::string> ids;
+    bool ok = handover::send(fd, handover::Type::Begin,
+                             handover::encode(handover::Begin{std::uint32_t(getpid()),
+                                                              toString(config.version),
+                                                              std::uint32_t(sessions.size())}),
+                             {}, deadline, why);
+    ok = ok && handover::send(fd, handover::Type::Listener,
+                              handover::encode(handover::Listener{config.socketPath}),
+                              {acceptor->native_handle(), lockFd}, deadline, why);
+    for (auto &a : aliases)
+        ok = ok && handover::send(fd, handover::Type::Listener,
+                                  handover::encode(handover::Listener{a.path}),
+                                  {a.acceptor->native_handle(), a.lockFd}, deadline, why);
+    for (auto &session : sessions) {
+        if (!ok)
+            break;
+        handover::Terminal t;
+        t.id = session.id;
+        t.name = session.name;
+        t.shared = session.shared;
+        t.pid = std::uint32_t(session.process.pid);
+        t.ringEnd = session.ringEnd;
+        t.replayStart = session.ringEnd;
+        bool first = true;
+        registry->forEachReplayChunk(session.id, [&](std::uint64_t offset, protocol::Time,
+                                                    std::string_view) {
+            if (first)
+                t.replayStart = offset;
+            first = false;
+        });
+        t.input = session.process.input;
+        std::vector<int> fds{session.process.master};
+        if (session.process.pidfd >= 0)
+            fds.push_back(session.process.pidfd);
+        ok = handover::send(fd, handover::Type::Terminal, handover::encode(t), fds, deadline, why);
+        registry->forEachReplayChunk(
+            session.id, [&](std::uint64_t offset, protocol::Time timestamp, std::string_view bytes) {
+                while (ok && !bytes.empty()) {
+                    const auto n = std::min(bytes.size(), handover::kMaxReplayData);
+                    ok = handover::send(fd, handover::Type::Replay,
+                                        handover::encode(handover::Replay{
+                                            session.id, offset, timestamp, std::string(bytes.substr(0, n))}),
+                                        {}, deadline, why);
+                    offset += n;
+                    bytes.remove_prefix(n);
+                }
+            });
+        ids.push_back(session.id);
+    }
+    ok = ok && handover::send(fd, handover::Type::End, {}, {}, deadline, why);
+    for (auto &session : sessions)
+        if (session.process.pidfd >= 0)
+            ::close(session.process.pidfd);
+    if (ok) {
+        const auto answer = handover::receive(fd, deadline, why);
+        ok = answer && handover::Type(answer->type) == handover::Type::Taken;
+    }
+    if (!ok) {
+        to->kill(); // Carry on as before: nothing was given away.
+        return;
+    }
+    registry->releaseHandedOver(ids);
+    handedOver = true;
+    finish(ExitReason::HandedOver);
+}
+
+void Daemon::Impl::accept(stream::acceptor &on) {
+    on.async_accept([this, &on](const boost::system::error_code &ec, stream::socket socket) {
         if (stopping) return;
         if (!ec) {
             ucred cred{};
@@ -727,7 +1105,7 @@ void Daemon::Impl::accept() {
             // Anyone else is closed without a word: the socket is not theirs to talk to.
             std::erase_if(connections, [](const auto &w) { return w.expired(); });
         }
-        accept();
+        accept(on);
     });
 }
 
@@ -862,6 +1240,15 @@ void Daemon::Impl::finish(ExitReason why) {
     exitReason = why;
     boost::system::error_code ignored;
     acceptor->close(ignored);
+    for (auto &a : aliases)
+        a.acceptor->close(ignored);
+    if (handedOver) {
+        socketBound = false; // The names are the new daemon's: never unlink them.
+    }
+    else {
+        for (auto &a : aliases)
+            ::unlink(a.path.c_str());
+    }
     if (socketBound) {
         ::unlink(config.socketPath.c_str()); // Before the lock goes, so a successor never loses its socket to us.
         socketBound = false;
@@ -890,5 +1277,6 @@ void Daemon::stop() {
     net::post(impl_->ioc, [this] { impl_->finish(ExitReason::Stopped); });
 }
 ExitReason Daemon::reason() const { return impl_->exitReason; }
+std::size_t Daemon::takenOver() const { return impl_->adopted; }
 
 } // namespace mtd

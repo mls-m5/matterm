@@ -610,3 +610,32 @@ request is accepted, not when the process has left: the session leaves the list 
 `ControlError` `UnknownSession`. Only a control connection of the socket's owner can send it; an exposed (web) connection is refused
 like for `CreateTerminal`. An older daemon answers `BadMessage` and closes; `frontend::endSession` turns that into
 "this daemon is older than 1.3.4 and cannot end a terminal from the list".
+
+**Control version 1.3.6 (additive, frozen type): `HandOver`.** A newer daemon takes the terminals of a
+running one over without ending their programs (docs/tasks/daemon-handover.md). `HandOver` (0x4d):
+`u16 minVersion, u16 maxVersion` (the handover versions the asker reads) → `HandOverReady` (0xcc): `u16 version`,
+or `ControlError` (`Busy` while a shutdown is pending, `BadMessage` without a common version). Like `GetStatus` and
+`Shutdown` it belongs to the frozen part: a daemon of any breaking version must accept it, so that a daemon of a later
+breaking version can still take the terminals over. Only a control connection of the socket's owner; an older daemon
+answers `BadMessage` ("bad control message") and cannot hand over.
+
+After `HandOverReady` the connection no longer carries frames but **handover records** of their own version
+(handover version 1, independent of the control version): `u32 length (little endian, counts type and payload) |
+u8 type | payload`, at most 1 MiB + 4 KiB; integers little endian, strings `u32 length | bytes`. Descriptors travel
+with `SCM_RIGHTS` on the first bytes of the record they belong to. Version 1:
+
+| Type | Record | Payload | Descriptors |
+|---|---|---|---|
+| 0x01 | Begin | `u32 pid, string version text, u32 terminals` | |
+| 0x02 | Listener | `string socket path` | the listening socket, its lock file |
+| 0x03 | Terminal | `string id, string name, u8 shared, u32 pid, u64 ring end, u64 replay start, string pending input` | the PTY master, then a pidfd when there is one |
+| 0x04 | Replay | `string id, u64 offset, u64 timestamp ms, string bytes` (in order, after its Terminal) | |
+| 0x05 | End | | |
+| 0x06 | Taken | (from the taker) | |
+
+Unknown record types are skipped by their length; fields a later version 1 adds come after the known ones and are
+ignored. The giver sends Begin, a Listener per socket it answers on, a Terminal and its Replay records per live terminal,
+then End, and waits for Taken (15 s). It reads and writes no PTY meanwhile. Only on Taken does it let go: it closes its
+copies of the PTYs without a signal, drops its clients (they attach again by themselves, with their offsets), leaves the
+sockets and lock files to the taker and exits. Anything else (a timeout, the taker gone) and it carries on as before. The
+taker answers on the old sockets from then on, and on its own.

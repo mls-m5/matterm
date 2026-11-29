@@ -1,5 +1,6 @@
 #pragma once
 
+#include "autoreattach.h"
 #include "drawbatching.h"
 
 // `matterm --attach-tty` (docs/tasks/attach-tty.md): the mode itself. A list of
@@ -216,6 +217,13 @@ public:
                 }
             }
             pane_->tick();
+            if (reattach_.due(pane_->view().state() ==
+                                  TerminalView::State::Disconnected,
+                              now_)) {
+                if (pane_->reattach())
+                    pane_->tick(); // See open().
+                dirty_ = true;
+            }
             // A flood of output (a replay after attaching) is drawn at most ten
             // times a second: the model has it all, a picture per chunk only
             // costs time (docs/CPU.md "Replay").
@@ -296,6 +304,9 @@ public:
             }
             if (hintUntil_) {
                 soonest(hintUntil_);
+            }
+            if (const auto due = reattach_.nextAt()) {
+                soonest(*due);
             }
         }
         return int(std::min<std::int64_t>(wait, 3600 * 1000));
@@ -812,6 +823,7 @@ private:
     Choice choice_;
     int exitCode_ = 0;
     std::int64_t now_ = 0;
+    AutoReattach reattach_; // A lost connection is tried again by itself first.
     std::int64_t hintUntil_ = 0;
     bool hinted_ = false;
     bool finished_ = false;

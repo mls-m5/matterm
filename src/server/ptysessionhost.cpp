@@ -47,6 +47,29 @@ void PtySessionHost::resizeProcess(std::uint16_t columns,
     if (process_)
         process_->resize(columns, rows, pixelWidth, pixelHeight);
 }
+std::optional<PtySessionHost::HandOff> PtySessionHost::handOff() const {
+    if (!process_ || finished_ || killAt_ || drainBy_ || process_->closed() ||
+        process_->childPid() <= 0)
+        return std::nullopt;
+    HandOff result;
+    result.master = process_->nativeHandle();
+    result.pid = process_->childPid();
+    result.pidfd = process_->openPidfd();
+    result.input = input_;
+    return result;
+}
+void PtySessionHost::release() noexcept {
+    if (process_)
+        process_->release();
+    killed_ = true; // The destructor must not signal the group either.
+    finished_ = true;
+    input_.clear();
+}
+void PtySessionHost::adopt(std::unique_ptr<PtyProcess> process,
+                           std::string input) {
+    process_ = std::move(process);
+    input_ = std::move(input);
+}
 namespace {
 protocol::Time steadyNow() {
     return std::chrono::duration_cast<protocol::Time>(

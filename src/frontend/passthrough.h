@@ -11,6 +11,7 @@
 // Contract with the caller: write hostOut() fully (the program's last words
 // included) before acting on outcome(); the host terminal is put back
 // (restore()) on every exit.
+#include "autoreattach.h"
 #include "perfclient.h"
 #include "terminalview.h"
 #include "ttyattach.h"
@@ -121,8 +122,14 @@ public:
                 goLive();
             }
         }
+        if (reattach_.due(pane_.view().state() == TerminalView::State::Disconnected, now)) {
+            pane_.reattach(); // Continues after what the host terminal already has.
+            pane_.tick();
+        }
         checkEnd();
     }
+    // When the next try of a lost connection is due, if one is.
+    std::optional<std::int64_t> nextReattachAt() const { return reattach_.nextAt(); }
     // Bytes of the host terminal's input, as they came.
     void input(std::string_view bytes) {
         for (const char c : bytes) {
@@ -256,6 +263,8 @@ private:
                    what + " was taken over by another client");
             break;
         case TerminalView::State::Disconnected:
+            if (!reattach_.gaveUp())
+                break; // Tried again by itself first (autoreattach.h).
             finish(Outcome::Kind::Lost,
                    0,
                    "The connection to " + what + " was lost");
@@ -274,6 +283,7 @@ private:
     std::string out_;
     std::string forward_; // Input waiting for the attach to finish.
     std::optional<Outcome> outcome_;
+    AutoReattach reattach_;
 };
 
 } // namespace frontend::passthrough

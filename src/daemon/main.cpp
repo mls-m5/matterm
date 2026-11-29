@@ -7,6 +7,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <string>
+#include <tuple>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -28,6 +29,12 @@ void usage() {
                      "when a daemon already answers there\n"
                      "                        (without --daemon-socket: when a "
                      "compatible daemon runs in the socket folder)\n"
+                     "  --take-over           take the terminals and sockets of the newest "
+                     "running daemon\n"
+                     "                        over (docs/tasks/daemon-handover.md); with "
+                     "--ensure only of\n"
+                     "                        an older one, else like --ensure\n"
+                     "  --take-over-from PATH take over the daemon on PATH\n"
                      "  --version             print the control version\n"
                      "  --print-socket        print the socket path (after the "
                      "daemon is up, with --ensure/--daemonize)\n",
@@ -74,6 +81,7 @@ int main(int argc, char **argv) {
     bool ensure = false;
     bool printSocket = false;
     bool explicitSocket = false;
+    bool takeOver = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--daemon-socket" && i + 1 < argc) {
@@ -100,6 +108,13 @@ int main(int argc, char **argv) {
             detach = true;
             ensure = true;
         }
+        else if (a == "--take-over") {
+            takeOver = true;
+        }
+        else if (a == "--take-over-from" && i + 1 < argc) {
+            takeOver = true;
+            config.takeOverFrom = argv[++i];
+        }
         else if (a == "--version") {
             (void)std::printf("matterm-daemon %s\n",
                               mtd::toString(mtd::ownVersion()).c_str());
@@ -117,14 +132,40 @@ int main(int argc, char **argv) {
         (void)std::printf("%s\n", config.socketPath.c_str());
         return 0;
     }
-    if (ensure && !explicitSocket) {
+    if (takeOver && config.takeOverFrom.empty()) {
+        // The newest daemon that answers. With --ensure only an older one is
+        // taken over; one as new as we are is used as it is.
+        const auto mine = mtd::ownVersion();
+        for (const auto &socket : mtd::daemonSocketsIn(mtd::socketDirectory())) {
+            std::string why;
+            const auto info = frontend::probeDaemon(socket, why, 1000);
+            if (!info)
+                continue;
+            const auto &v = info->version;
+            const bool older = std::tie(v.format, v.breaking, v.additive) <
+                               std::tie(mine.format, mine.breaking, mine.additive);
+            if (ensure && !older) {
+                if (printSocket)
+                    (void)std::printf("%s\n", socket.c_str());
+                return 0;
+            }
+            config.takeOverFrom = socket;
+            break;
+        }
+        if (config.takeOverFrom.empty() && !ensure) {
+            (void)std::fprintf(stderr, "matterm-daemon: no running daemon to take over\n");
+            return 1;
+        }
+    }
+    const bool takingOver = !config.takeOverFrom.empty();
+    if (ensure && !explicitSocket && !takingOver) {
         if (const auto existing = compatibleSocket(); !existing.empty()) {
             if (printSocket)
                 (void)std::printf("%s\n", existing.c_str());
             return 0;
         }
     }
-    if (ensure && answers(config.socketPath)) {
+    if (ensure && !takingOver && answers(config.socketPath)) {
         if (printSocket) (void)std::printf("%s\n", config.socketPath.c_str());
         return 0;
     }
@@ -144,7 +185,8 @@ int main(int argc, char **argv) {
             ::close(ready[1]);
             char buf[512];
             const auto n = ::read(ready[0], buf, sizeof buf - 1);
-            if (n == 1 && buf[0] == 0) {
+            if (n >= 1 && buf[0] == 0) {
+                if (n > 1) (void)std::fprintf(stderr, "matterm-daemon: %.*s\n", int(n - 1), buf + 1);
                 if (printSocket) (void)std::printf("%s\n", config.socketPath.c_str());
                 return 0;
             }
@@ -154,6 +196,7 @@ int main(int argc, char **argv) {
         ::close(ready[0]);
         ::setsid();
     }
+    const std::string takeOverFrom = config.takeOverFrom;
     mtd::Daemon d(std::move(config));
     std::string error;
     if (!d.start(error)) {
@@ -166,9 +209,15 @@ int main(int argc, char **argv) {
         }
         return 1;
     }
+    std::string note;
+    if (takingOver)
+        note = "took over " + std::to_string(d.takenOver()) + " terminals from " +
+               takeOverFrom;
+    if (!detach && !note.empty())
+        (void)std::fprintf(stderr, "matterm-daemon: %s\n", note.c_str());
     if (detach) {
-        const char ok = 0;
-        [[maybe_unused]] const auto w = ::write(ready[1], &ok, 1);
+        const std::string ok = std::string(1, '\0') + note;
+        [[maybe_unused]] const auto w = ::write(ready[1], ok.data(), ok.size());
         ::close(ready[1]);
         const int null = ::open("/dev/null", O_RDWR);
         if (null >= 0) {

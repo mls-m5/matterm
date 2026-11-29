@@ -9,7 +9,7 @@
 
 // Linux PTY/process ownership only. No terminal parsing, GUI, or input
 // encoding. Prefer constructing before graphics/worker threads. Owns and reaps
-// the child; do not waitpid it elsewhere. Destruction closes the PTY, sends
+// the child (unless adopted, see adopt()); do not waitpid it elsewhere. Destruction closes the PTY, sends
 // HUP, then uses a bounded grace period before KILL/reaping if necessary.
 class PtyProcess {
 public:
@@ -64,7 +64,22 @@ public:
     int foregroundProcessGroup() const noexcept;
     bool closed() const noexcept;
 
+    // Handing a terminal over to another daemon (docs/tasks/daemon-handover.md).
+    // A new pidfd of the program (close it when sent), -1 when there is none
+    // (ended, or a kernel without pidfd_open).
+    int openPidfd() const noexcept;
+    // Lets go of the program without signalling it: the master is closed here,
+    // the program keeps running (another process holds a copy of the master).
+    // Nothing is signalled or reaped afterwards, also not by the destructor.
+    void release() noexcept;
+    // A program started by another process, handed over with its PTY master
+    // and (when the kernel has one) a pidfd; both descriptors are taken over.
+    // It is not our child: its end is seen on the pidfd or as EOF on the PTY,
+    // and its exit status is unknown (-1, 0).
+    static std::unique_ptr<PtyProcess> adopt(int master, int pid, int pidfd);
+
 private:
+    PtyProcess();
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

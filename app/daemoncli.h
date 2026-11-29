@@ -8,3 +8,6 @@
 // --daemon-socket picks one, else all of this user's sockets are looked at.
 int runDaemonList(const DaemonOptions &daemon);
 int runDaemonStop(const DaemonOptions &daemon);
+// `--daemon-upgrade`: the daemon next to this program takes over the running
+// one's terminals (docs/tasks/daemon-handover.md).
+int runDaemonUpgrade(const DaemonOptions &daemon);

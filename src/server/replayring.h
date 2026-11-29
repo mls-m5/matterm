@@ -40,6 +40,17 @@ public:
     std::uint64_t oldestSerial() const;
     std::optional<std::string> read(std::uint64_t offset,
                                     std::size_t limit) const;
+    // For a handover (docs/tasks/daemon-handover.md): the retained chunks in
+    // order, and an empty ring made to continue at `offset` so that appending
+    // the same chunks gives the same offsets.
+    template <class F> void forEachChunk(F &&f) const {
+        for (const auto &chunk : chunks_)
+            f(chunk.offset, chunk.timestamp, std::string_view(chunk.bytes));
+    }
+    void restoreAt(std::uint64_t offset) {
+        if (chunks_.empty() && offset >= end_)
+            end_ = offset;
+    }
 
 private:
     struct Chunk {

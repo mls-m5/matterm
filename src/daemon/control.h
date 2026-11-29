@@ -27,7 +27,8 @@ constexpr std::uint16_t kControlVersion = 3;
 constexpr std::uint16_t kControlFormat = 1;
 constexpr std::uint16_t kControlBreaking = kControlVersion;
 constexpr std::uint16_t kControlAdditive =
-    5; // 2: activity; 3: create terminal; 4: end session; 5: bounded details.
+    6; // 2: activity; 3: create terminal; 4: end session; 5: bounded details;
+       // 6: handover.
 constexpr std::size_t kMaxName = 64;
 constexpr std::size_t kMaxListed = 256;
 constexpr std::size_t kMaxPath = 4096;
@@ -97,6 +98,16 @@ struct GetSessionDetails {
     std::vector<std::string> ids;
     bool includePreview = false;
 };
+// Asks the daemon to hand its terminals over to the asking daemon
+// (docs/tasks/daemon-handover.md): the handover versions the asker reads. Part
+// of the frozen protocol like GetStatus and Shutdown: a daemon of any breaking
+// version accepts it. Answered with HandOverReady, after which the connection
+// carries handover records (handover.h), or a ControlError. Additive 1.3.6; an
+// older daemon answers BadMessage and cannot hand over.
+struct HandOver {
+    std::uint16_t minVersion = 1;
+    std::uint16_t maxVersion = 1;
+};
 // Names a terminal so that it can be told apart in the lists (a laptop window, a browser). At
 // most 64 bytes of UTF-8 without control characters; empty removes the name.
 struct SetName { std::string id; std::string name; };
@@ -159,6 +170,9 @@ struct SessionDetails {
     std::uint16_t processedCount = 0;
     std::vector<SessionDetail> rows;
 };
+struct HandOverReady {
+    std::uint16_t version = 1; // The handover version the records use.
+};
 struct ShutdownReply {
     bool done = false;           // false: refused because the count was not current
     std::uint32_t sessions = 0;  // The live sessions at that moment
@@ -187,7 +201,8 @@ using ControlRequest = std::variant<ControlHello,
                                     GetActivity,
                                     CreateTerminal,
                                     EndSession,
-                                    GetSessionDetails>;
+                                    GetSessionDetails,
+                                    HandOver>;
 using ControlReply = std::variant<ControlWelcome,
                                   SessionList,
                                   Status,
@@ -197,7 +212,8 @@ using ControlReply = std::variant<ControlWelcome,
                                   SessionInfo,
                                   Activity,
                                   SessionEnded,
-                                  SessionDetails>;
+                                  SessionDetails,
+                                  HandOverReady>;
 
 // True for a first byte in the control range (either direction).
 inline bool isControlType(std::uint8_t type) { return (type & 0xf0) == 0x40 || (type & 0xf0) == 0xc0; }

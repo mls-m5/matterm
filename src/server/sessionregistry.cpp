@@ -560,6 +560,97 @@ std::optional<SessionRegistry::ProcessIds> SessionRegistry::processIds(const std
         return std::nullopt;
     return ProcessIds{found->second->pty.childPid(), found->second->pty.foregroundProcessGroup()};
 }
+std::vector<SessionRegistry::HandOffSession> SessionRegistry::handOffs() const {
+    std::vector<HandOffSession> out;
+    for (const auto &[id, entry] : impl_->entries) {
+        if (!entry->persistent || entry->closing || entry->ended ||
+            !entry->started)
+            continue;
+        auto process = entry->pty.handOff();
+        if (!process)
+            continue;
+        out.push_back({id, entry->name, entry->shared, std::move(*process),
+                       entry->ring.end()});
+    }
+    return out;
+}
+void SessionRegistry::forEachReplayChunk(
+    const std::string &id,
+    const std::function<void(std::uint64_t, Time, std::string_view)> &f) const {
+    const auto found = impl_->entries.find(id);
+    if (found != impl_->entries.end())
+        found->second->ring.forEachChunk(f);
+}
+void SessionRegistry::releaseHandedOver(const std::vector<std::string> &ids) {
+    for (const auto &id : ids) {
+        const auto found = impl_->entries.find(id);
+        if (found == impl_->entries.end())
+            continue;
+        auto &entry = *found->second;
+        entry.pty.release();
+        entry.ring.clear();
+        const auto transport = entry.attached ? entry.transport : Transport{};
+        entry.attached = false;
+        entry.transport = {};
+        entry.session.reset();
+        if (transport.release)
+            transport.release();
+        if (transport.close)
+            transport.close(1001); // Going away: the client attaches again.
+        impl_->entries.erase(found);
+    }
+}
+bool SessionRegistry::adopt(const std::string &id,
+                            const std::string &name,
+                            bool shared,
+                            std::unique_ptr<PtyProcess> process,
+                            std::string input,
+                            std::uint64_t replayStart,
+                            Time now) {
+    if (!process || !validId(id) || impl_->entries.count(id) ||
+        !impl_->config.persistentSessions ||
+        impl_->entries.size() >= impl_->config.maxSessions) {
+        if (process)
+            process->release(); // Never signal a program we could not take.
+        return false;
+    }
+    auto entry = std::make_shared<Entry>(
+        id, true, impl_->config.replayBufferBytes, impl_->process);
+    entry->pty.adopt(std::move(process), std::move(input));
+    entry->started = true;
+    entry->detachedAt = now;
+    entry->name = name;
+    entry->shared = shared;
+    entry->ring.restoreAt(replayStart);
+    impl_->entries.emplace(id, entry);
+    return true;
+}
+bool SessionRegistry::appendReplay(const std::string &id,
+                                   std::uint64_t offset,
+                                   Time timestamp,
+                                   std::string_view bytes) {
+    const auto found = impl_->entries.find(id);
+    if (found == impl_->entries.end())
+        return false;
+    auto &ring = found->second->ring;
+    if (ring.cost() == 0)
+        ring.restoreAt(offset); // Chunks the giver kept may start later.
+    if (offset != ring.end())
+        return false;           // A gap: never replay one.
+    ring.append(timestamp, bytes, ++impl_->serial);
+    impl_->trim();
+    return true;
+}
+void SessionRegistry::finishAdopt(const std::string &id, std::uint64_t ringEnd) {
+    const auto found = impl_->entries.find(id);
+    if (found == impl_->entries.end())
+        return;
+    auto &ring = found->second->ring;
+    if (ring.end() != ringEnd) {
+        ring.clear(); // Incomplete: the client is told that output was lost.
+        ring.restoreAt(ringEnd);
+    }
+}
 std::size_t SessionRegistry::size() const {
     return impl_->entries.size();
 }

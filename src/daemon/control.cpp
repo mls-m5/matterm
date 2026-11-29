@@ -23,6 +23,7 @@ enum Type : std::uint8_t {
     tCreateTerminal = 0x4a,
     tEndSession = 0x4b,
     tGetSessionDetails = 0x4c,
+    tHandOver = 0x4d, // Frozen, like GetStatus and Shutdown.
     tControlWelcome = 0xc0,
     tSessionList = 0xc1,
     tStatus = 0xc2,
@@ -34,7 +35,8 @@ enum Type : std::uint8_t {
     tSessionInfoNamed = 0xc8,
     tActivity = 0xc9,
     tSessionEnded = 0xca,
-    tSessionDetails = 0xcb
+    tSessionDetails = 0xcb,
+    tHandOverReady = 0xcc
 };
 constexpr std::size_t kMaxId = 64;
 constexpr std::size_t kMaxText = 256;
@@ -166,6 +168,17 @@ bool write(std::string &o, const Activity &m) {
     put8(o, tActivity);
     put8(o, m.attachedNow ? 1 : 0);
     put32(o, m.secondsSinceClient);
+    return true;
+}
+bool write(std::string &o, const HandOver &m) {
+    put8(o, tHandOver);
+    put16(o, m.minVersion);
+    put16(o, m.maxVersion);
+    return true;
+}
+bool write(std::string &o, const HandOverReady &m) {
+    put8(o, tHandOverReady);
+    put16(o, m.version);
     return true;
 }
 bool write(std::string &o, const Shutdown &m) { put8(o, tShutdown); put32(o, m.expectedSessions); return true; }
@@ -330,6 +343,13 @@ std::optional<ControlRequest> decodeRequest(std::string_view bytes) {
     case tGetActivity:
         return r.done() ? std::optional<ControlRequest>(GetActivity{})
                         : std::nullopt;
+    case tHandOver: {
+        HandOver m;
+        if (!r.get(m.minVersion) || !r.get(m.maxVersion) || m.minVersion == 0 ||
+            m.minVersion > m.maxVersion || !r.done())
+            return std::nullopt;
+        return m;
+    }
     case tShutdown: {
         Shutdown m;
         if (!r.get(m.expectedSessions) || !r.done()) return std::nullopt;
@@ -450,6 +470,12 @@ std::optional<ControlReply> decodeReply(std::string_view bytes) {
     case tSessionEnded: {
         SessionEnded m;
         if (!r.get(m.id, kMaxId) || !r.done())
+            return std::nullopt;
+        return m;
+    }
+    case tHandOverReady: {
+        HandOverReady m;
+        if (!r.get(m.version) || m.version == 0 || !r.done())
             return std::nullopt;
         return m;
     }

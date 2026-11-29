@@ -303,6 +303,11 @@ TEST_CASE("Taken over, lost and gone are outcomes with a plain line, and a "
     lost.tick();
     lost.pane.link.events.closed("connection lost");
     lost.tick();
+    // First it is tried again by itself (autoreattach.h): not an outcome yet.
+    EXPECT(!lost.session->outcome());
+    EXPECT(lost.session->nextReattachAt().has_value());
+    for (int i = 0; i < 10 && !lost.session->outcome(); ++i)
+        lost.tick(1000);
     EXPECT(lost.session->outcome() &&
            lost.session->outcome()->kind == Kind::Lost);
     Rig gone;

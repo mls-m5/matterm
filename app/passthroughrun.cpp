@@ -225,6 +225,10 @@ Outcome showTerminal(DaemonPane &pane,
             const int left = int(std::max<std::int64_t>(0, *due - now));
             timeout = timeout < 0 ? left : std::min(timeout, left);
         }
+        if (const auto due = session.nextReattachAt()) { // A lost connection.
+            const int left = int(std::max<std::int64_t>(0, *due - now));
+            timeout = timeout < 0 ? left : std::min(timeout, left);
+        }
         if (perfLog.enabled()) { // Wake for the next line of the log.
             const int left =
                 int(std::max<std::int64_t>(0, perfAt + 1000 - now));

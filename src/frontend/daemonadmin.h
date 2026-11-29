@@ -173,7 +173,16 @@ inline std::string formatDaemonList(const std::vector<DaemonEntry> &entries) {
         return "No daemon found.\n";
     }
     std::string out;
-    for (const auto &e : entries) {
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const auto &e = entries[i];
+        // A daemon that took another over (docs/tasks/daemon-handover.md)
+        // answers on that one's socket too: shown once.
+        const auto same = std::find_if(entries.begin(), entries.begin() + std::ptrdiff_t(i),
+                                       [&](const DaemonEntry &o) { return e.pid != 0 && o.pid == e.pid; });
+        if (same != entries.begin() + std::ptrdiff_t(i)) {
+            out += e.socket + "\n    the same daemon as " + same->socket + "\n";
+            continue;
+        }
         out += e.socket + "\n    ";
         if (e.pid != 0) {
             out += "pid " + std::to_string(e.pid) + ", ";
@@ -215,10 +224,17 @@ inline std::string strayNotice(const std::vector<DaemonEntry> &entries,
                                const std::string &used,
                                const mtd::Version &mine) {
     int others = 0, old = 0;
+    std::uint32_t usedPid = 0;
+    for (const auto &e : entries)
+        if (e.socket == used)
+            usedPid = e.pid;
+    std::vector<std::uint32_t> counted;
     for (const auto &e : entries) {
-        if (e.socket == used || !e.info) {
-            continue;
+        if (e.socket == used || !e.info || (e.pid != 0 && e.pid == usedPid) ||
+            (e.pid != 0 && std::find(counted.begin(), counted.end(), e.pid) != counted.end())) {
+            continue; // The same daemon on a socket it took over counts once.
         }
+        counted.push_back(e.pid);
         ++others;
         if (std::make_tuple(e.info->version.format,
                             e.info->version.breaking,

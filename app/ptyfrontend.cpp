@@ -1,4 +1,5 @@
 #include "ptyfrontend.h"
+#include "autoreattach.h"
 #include "attachreplacement.h"
 #include "daemonconnect.h"
 #include "emptyshell.h"
@@ -289,6 +290,10 @@ struct NativePane {
     std::unique_ptr<TapLink> tap;
     TerminalView v;
     bool endInDaemon = true; // Closing the pane ends its terminal; false: leave it running.
+    // A lost daemon connection is tried again by itself a few times (a daemon
+    // that handed its terminals to a newer one, docs/tasks/daemon-handover.md,
+    // or any short break); then the "press Enter" note stays.
+    frontend::AutoReattach autoReattach;
     double settingsStartedAt =
         0; // Opt-in diagnostics only, no callbacks retaining this pane.
     bool settingsParsed = false, settingsPresented = false;
@@ -3961,6 +3966,13 @@ int runPtyFrontend(const char *font,
         workspace.forEachPane([&](PaneId id, NativePane &pane, bool visible) {
             const double pumpAt = perfLog.enabled() ? perfClockMs() : 0;
             pane.pump();
+            if (pane.inDaemon() &&
+                pane.autoReattach.due(
+                    pane.daemon && daemonReachable &&
+                        pane.v.state() == TerminalView::State::Disconnected,
+                    std::int64_t(SDL_GetTicks64()))) {
+                pane.reattach();
+            }
             if (perfLog.enabled() && pane.settingsStartedAt != 0 &&
                 !pane.settingsParsed && pane.v.outputBytes() > 0) {
                 pane.settingsParsed = true;

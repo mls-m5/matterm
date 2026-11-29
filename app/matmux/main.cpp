@@ -19,7 +19,7 @@ void usage(std::ostream &out) {
     out << "usage: matmux [--daemon-socket PATH] [--daemon-host [USER@]HOST "
            "[--daemon-install] [--yes]\n"
            "                      [--ssh-arg ARG]...] [--daemon-list | "
-           "--daemon-stop | --version]\n"
+           "--daemon-stop | --daemon-upgrade | --version]\n"
            "       matmux [--daemon-socket PATH] --new [--name NAME] [-- "
            "COMMAND...]\n"
            "       matmux [--daemon-socket PATH] --attach\n"
@@ -62,6 +62,10 @@ void usage(std::ostream &out) {
            "  --daemon-list         list the daemons of this user (socket, "
            "pid, version, terminals)\n"
            "  --daemon-stop         stop a daemon after asking\n"
+           "  --daemon-upgrade      let the daemon of this matmux take over "
+           "the terminals of\n"
+           "                        the running one; the programs keep "
+           "running\n"
            "  --version             print the control version this program "
            "speaks\n";
 }
@@ -73,7 +77,7 @@ int main(int argc, char **argv) {
     options.attachProgram = "matmux --attach";
     options.rendered = false; // Passthrough: the host terminal keeps its
                               // scrollback. --rendered: cell by cell.
-    bool list = false, stop = false, attach = false, settingsMode = false;
+    bool list = false, stop = false, upgrade = false, attach = false, settingsMode = false;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--settings") {
@@ -118,6 +122,9 @@ int main(int argc, char **argv) {
         else if (arg == "--daemon-stop") {
             stop = true;
         }
+        else if (arg == "--daemon-upgrade") {
+            upgrade = true;
+        }
         else if (arg == "--daemon-install") {
             options.installAlways = true;
         }
@@ -139,7 +146,7 @@ int main(int argc, char **argv) {
         }
     }
     if (settingsMode) {
-        if (attach || list || stop || options.attachNew ||
+        if (attach || list || stop || upgrade || options.attachNew ||
             !options.attachName.empty() || !options.attachCommand.empty()) {
             std::cerr << "--settings is a mode of its own; do not combine it "
                          "with other commands\n";
@@ -149,7 +156,7 @@ int main(int argc, char **argv) {
     }
     // A name or a command is for a new terminal. Without any mode: the list
     // with New terminal chosen, or a new terminal at once when none runs.
-    if (!attach && !list && !stop && !options.attachNew) {
+    if (!attach && !list && !stop && !upgrade && !options.attachNew) {
         if (options.attachName.empty() && options.attachCommand.empty()) {
             options.attachDefault = true;
         }
@@ -163,13 +170,13 @@ int main(int argc, char **argv) {
                      "command start one\n";
         return 2;
     }
-    if (options.attachNew && (list || stop)) {
+    if (options.attachNew && (list || stop || upgrade)) {
         std::cerr
             << "--new cannot be combined with --daemon-list or --daemon-stop\n";
         return 2;
     }
-    if (list && stop) {
-        std::cerr << "--daemon-list and --daemon-stop cannot be combined\n";
+    if (int(list) + int(stop) + int(upgrade) > 1) {
+        std::cerr << "--daemon-list, --daemon-stop and --daemon-upgrade cannot be combined\n";
         return 2;
     }
     if ((options.installAlways || options.assumeYes) && options.host.empty()) {
@@ -182,6 +189,9 @@ int main(int argc, char **argv) {
         }
         if (stop) {
             return runDaemonStop(options);
+        }
+        if (upgrade) {
+            return runDaemonUpgrade(options);
         }
         return runAttachTty(options);
     }

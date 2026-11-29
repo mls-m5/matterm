@@ -1,7 +1,7 @@
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT TARGET matterm-server-core)
     message(FATAL_ERROR "matterm-daemon needs Linux and the server core (MATTERM_BUILD_SERVER=ON)")
 endif()
-add_library(matterm-daemon-core daemon.cpp previewcache.cpp)
+add_library(matterm-daemon-core daemon.cpp handover.cpp previewcache.cpp)
 target_compile_features(matterm-daemon-core PUBLIC cxx_std_20)
 target_include_directories(matterm-daemon-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # Request-time preview decoding is daemon-only; tty supplies its existing UTF-8 encoder.

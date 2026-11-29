@@ -99,6 +99,40 @@ public:
         int foreground = 0;
     };
     std::optional<ProcessIds> processIds(const std::string &id) const;
+    // Handing the terminals over to another daemon (docs/tasks/daemon-handover.md).
+    struct HandOffSession {
+        std::string id, name;
+        bool shared = false;
+        PtySessionHost::HandOff process; // The caller closes process.pidfd.
+        std::uint64_t ringEnd = 0;
+    };
+    // The persistent sessions whose program runs and is not being ended.
+    std::vector<HandOffSession> handOffs() const;
+    // The retained output of one of them, oldest first.
+    void forEachReplayChunk(
+        const std::string &id,
+        const std::function<void(std::uint64_t offset,
+                                 protocol::Time timestamp,
+                                 std::string_view bytes)> &f) const;
+    // After the handover: the sessions in `ids` let go of their programs
+    // without a signal and are forgotten; their clients are disconnected.
+    void releaseHandedOver(const std::vector<std::string> &ids);
+    // The receiving side: a session handed over, detached, whose output
+    // continues at `replayStart` (appendReplay then adds the retained chunks
+    // in order, finishAdopt checks they reach `ringEnd`). False when the id is
+    // taken or invalid, or the registry is full.
+    bool adopt(const std::string &id,
+               const std::string &name,
+               bool shared,
+               std::unique_ptr<PtyProcess> process,
+               std::string input,
+               std::uint64_t replayStart,
+               protocol::Time now);
+    bool appendReplay(const std::string &id,
+                      std::uint64_t offset,
+                      protocol::Time timestamp,
+                      std::string_view bytes);
+    void finishAdopt(const std::string &id, std::uint64_t ringEnd);
     std::size_t size() const;
     std::size_t detachedSize() const;
     std::size_t replayCost() const;

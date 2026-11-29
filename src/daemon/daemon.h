@@ -33,12 +33,16 @@ struct DaemonConfig {
     // The control version it announces and enforces. Tests change it to fake
     // another daemon.
     Version version = ownVersion();
+    // Before listening, take over the terminals and sockets of the daemon on
+    // this socket (docs/tasks/daemon-handover.md). Empty: none.
+    std::string takeOverFrom;
 };
 
 // Persistent sessions, large rings, detached sessions never expire, offers the "daemon" feature.
 DaemonConfig defaultConfig();
 
-enum class ExitReason { None, Idle, Shutdown, Stopped };
+// HandedOver: the terminals now belong to a newer daemon (docs/tasks/daemon-handover.md).
+enum class ExitReason { None, Idle, Shutdown, Stopped, HandedOver };
 
 class Daemon {
 public:
@@ -55,6 +59,8 @@ public:
     // Thread-safe.
     void stop();
     ExitReason reason() const;
+    // The terminals taken over at the start.
+    std::size_t takenOver() const;
 
 private:
     struct Impl;
