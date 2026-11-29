@@ -49,6 +49,13 @@ public:
     // SIGHUP to the process group, then SIGKILL later. The host reports the
     // end through ServerSession::onProcessExit.
     virtual void terminateProcess() = 0;
+    // The connection failed: a timeout, or a client that broke the protocol
+    // or its limits. The program ends with it unless the host keeps programs
+    // past their connection (a persistent session only detaches; a client
+    // that stopped answering must not take the program with it).
+    virtual void connectionFailed() {
+        terminateProcess();
+    }
 };
 
 // Server side of one connection (protocol version 1). Transport independent:

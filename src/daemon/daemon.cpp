@@ -555,6 +555,12 @@ private:
     void closeAfterFlush() {
         if (dead_) return;
         closing_ = true;
+        // A peer that stopped reading (a tunnel whose other end is gone) would
+        // keep the queue, and this connection, forever: give it a moment.
+        timer_.expires_after(std::chrono::seconds(5));
+        timer_.async_wait([self = shared_from_this()](const boost::system::error_code &ec) {
+            if (!ec) self->kill();
+        });
         flushIfIdle();
     }
     void kill() {

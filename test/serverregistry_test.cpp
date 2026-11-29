@@ -189,6 +189,72 @@ TEST_CASE("Detached shell resumes with the same id and safe replay, then "
     EXPECT(until(registry, [&] { return registry.size() == 0; }));
     EXPECT_EQ(registry.replayCost(), std::size_t(0));
 }
+TEST_CASE("A client that stops answering is detached; its program keeps "
+          "running and can be attached again") {
+    // A tunnel whose far end vanished: the daemon still has the connection but
+    // hears nothing. The time is passed in, so "61 s later" costs nothing.
+    for (const char *how : {"idle", "stall", "garbage", "framing"}) {
+        const std::string mode = how;
+        protocol::SessionConfig session;
+        if (mode == "stall")
+            session.outputWindow = 16; // Filled by the first lines.
+        server::SessionRegistry registry(persistent(), process(), session);
+        Sink first, second;
+        auto a = registry.attach(hello(), first.transport(), now());
+        EXPECT(a.has_value());
+        EXPECT(until(registry, [&] {
+            return first.output().find("ready") != std::string::npos;
+        }));
+        if (mode == "idle") {
+            registry.tick(now() + std::chrono::seconds(61));
+        }
+        else if (mode == "stall") {
+            // Output the client never acknowledges, then the stall limit.
+            registry.onMessage(
+                *a, wire(protocol::Input{"echo unread\n"}), now());
+            EXPECT(until(registry,
+                         [&] { return first.output().size() >= 16; }));
+            registry.tick(now() + std::chrono::seconds(31));
+        }
+        else if (mode == "garbage") {
+            registry.onMessage(*a, "\xff\xff not a message", now());
+            registry.tick(now());
+        }
+        else {
+            registry.fail(*a, now()); // The transport's own framing broke.
+        }
+        EXPECT_EQ(registry.size(), std::size_t(1));
+        EXPECT_EQ(registry.detachedSize(), std::size_t(1));
+        if (mode != "framing") {
+            EXPECT_EQ(first.closes, 1u);
+        }
+        // The old connection's late events are fenced off.
+        registry.onMessage(*a, wire(protocol::Close{}), now());
+        registry.detach(*a, now());
+        auto b = registry.attach(hello(a->id), second.transport(), now());
+        EXPECT(b.has_value());
+        EXPECT_EQ(b->id, a->id);
+        registry.onMessage(*b, wire(protocol::Input{"echo alive\n"}), now());
+        EXPECT(until(registry, [&] {
+            // The new client reads and acknowledges (the small window).
+            registry.onMessage(*b, wire(protocol::Ack{second.end()}), now());
+            return second.output().find("alive") != std::string::npos;
+        }));
+        registry.closeAll(now());
+        EXPECT(until(registry, [&] { return registry.size() == 0; }));
+    }
+}
+TEST_CASE("Without persistence a client that stops answering still ends its "
+          "program") {
+    auto config = persistent();
+    config.persistentSessions = false;
+    server::SessionRegistry registry(config, process(), {});
+    Sink sink;
+    auto a = registry.attach(hello(), sink.transport(), now());
+    EXPECT(a.has_value());
+    registry.tick(now() + std::chrono::seconds(61));
+    EXPECT(until(registry, [&] { return registry.size() == 0; }));
+}
 TEST_CASE("Zero buffer, disabled persistence and feature-zero terminals end "
           "with their connection") {
     for (unsigned mode = 0; mode < 3; ++mode) {

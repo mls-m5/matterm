@@ -64,7 +64,7 @@ void ServerSession::fail(ErrorCode code, const char *reason) {
     sendMessage(Error{code, reason});
     state_ = State::Closed;
     if (processStarted_ && !processExited_) {
-        host_.terminateProcess();
+        host_.connectionFailed();
     }
     host_.closeTransport(closeCodeFor(code));
 }

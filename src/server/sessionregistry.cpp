@@ -92,6 +92,17 @@ struct Entry : SessionHost {
         ring.disable();
         pty.terminateProcess();
     }
+    void connectionFailed() override {
+        if (!persistent || closing)
+            terminateProcess();
+        // Persistent: the program keeps running; tick() detaches the entry
+        // once the session has closed (not here: the session is mid-call).
+    }
+    // A persistent session whose connection failed while its program runs.
+    bool lostConnection() const {
+        return attached && session && persistent && !closing && !ended &&
+               session->state() == ServerSession::State::Closed;
+    }
     void detach(Time now) {
         attached = false;
         if (transport.release)
@@ -386,6 +397,10 @@ void SessionRegistry::detach(const Attachment &a, Time now) {
 }
 void SessionRegistry::fail(const Attachment &a, Time now) {
     if (const auto entry = impl_->find(a)) {
+        if (entry->persistent && !entry->closing) {
+            entry->detach(now); // A broken client; the program stays.
+            return;
+        }
         entry->terminateProcess();
         if (const auto current = entry->session)
             current->onTransportClosed(now);
@@ -401,6 +416,8 @@ void SessionRegistry::tick(Time now, TickMetrics *metrics) {
             now - entry->detachedAt >= impl_->config.detachedTimeout)
             entry->stop(now);
         entry->pump(now, ++impl_->serial, metrics);
+        if (entry->lostConnection())
+            entry->detach(now); // A client that broke off; the program stays.
         impl_->trim();
         if (!entry->ended) {
             ++it;
