@@ -29,6 +29,10 @@ public:
         std::string text;      // for Copy
         bool tooLarge = false; // Copy: the selection exceeds the copy limit
                                // (nothing copied)
+        // A key copy mode has no use for: the program does not get it either,
+        // so the front end makes the badge blink (one may not have noticed
+        // being in copy mode) and the badge says how to leave.
+        bool unsupported = false;
     };
 
     // Starts on the real cursor when it is on screen, else in the middle of
@@ -120,6 +124,7 @@ public:
                 break;
             default:
                 moved = false;
+                refuse(result);
                 break;
             }
         }
@@ -222,6 +227,7 @@ public:
         else {
             moved = false; // Consumed, but nothing to do: the program never
                            // sees it.
+            refuse(result);
         }
         if (moved) {
             clamp(model);
@@ -237,6 +243,15 @@ public:
             result.changed = true;
         }
         ensureVisible(model);
+        return result;
+    }
+
+    // A key the front end cannot even name (a function key, Delete, a letter
+    // outside ASCII): unsupported like an unknown one.
+    Result unsupportedKey() {
+        Result result;
+        if (!searching_)
+            refuse(result);
         return result;
     }
 
@@ -312,6 +327,11 @@ public:
     }
 
 private:
+    void refuse(Result &result) {
+        result.unsupported = true;
+        result.changed = true;
+        message_ = "COPY mode: Esc leaves";
+    }
     static std::size_t lastRowOf(const TerminalModel &model) {
         return model.firstRetainedRow() + model.historySize() + model.rows() -
                1;

@@ -160,14 +160,14 @@ TEST_CASE(
     }
 }
 
-TEST_CASE("Unknown keys are swallowed and change nothing") {
+TEST_CASE("Unknown keys are swallowed, move nothing and are reported") {
     Fixture f;
     const auto before = f.mode->cursor();
     for (const int key :
          {int('z'), int('1'), int(keys::Tab), int(keys::Backspace)}) {
         const auto r = f.press(ch(key));
         EXPECT(r.action == CopyMode::Action::None);
-        EXPECT(!r.changed);
+        EXPECT(r.unsupported); // The badge blinks and says how to leave.
     }
     EXPECT_EQ(f.mode->cursor().row, before.row);
     EXPECT_EQ(f.mode->cursor().column, before.column);
@@ -347,6 +347,26 @@ TEST_CASE("Ctrl+V again, or v, ends a block; moving the other way keeps the "
     g.press(ctrl('v'));
     g.press(ctrl('v'));
     EXPECT(!g.mode->selecting());
+}
+
+TEST_CASE("A key copy mode does not use is reported, and the badge says how to leave") {
+    Fixture f;
+    const auto letter = f.press(ch('x'));
+    EXPECT(letter.unsupported);
+    EXPECT(letter.action == CopyMode::Action::None);
+    EXPECT(f.mode->badge(f.model).find("Esc leaves") != std::string::npos);
+    EXPECT(f.press(ctrl('z')).unsupported);
+    EXPECT(f.mode->unsupportedKey().unsupported);
+    // The keys it knows are not, and the badge is back to the line.
+    EXPECT(!f.press(ch('k')).unsupported);
+    EXPECT(!f.press(ch(keys::Up)).unsupported);
+    EXPECT(!f.press(ch('v')).unsupported);
+    EXPECT(!f.press(ctrl('b')).unsupported);
+    EXPECT(f.mode->badge(f.model).find("Esc leaves") == std::string::npos);
+    // Typing a search is never refused.
+    f.press(ch('/'));
+    EXPECT(!f.press(ch('x')).unsupported);
+    EXPECT(!f.mode->unsupportedKey().unsupported);
 }
 
 TEST_SUIT_END

@@ -294,6 +294,7 @@ struct NativePane {
     // that handed its terminals to a newer one, docs/tasks/daemon-handover.md,
     // or any short break); then the "press Enter" note stays.
     frontend::AutoReattach autoReattach;
+    Uint64 copyRefusedAt = 0; // A key copy mode does not use: the badge blinks.
     double settingsStartedAt =
         0; // Opt-in diagnostics only, no callbacks retaining this pane.
     bool settingsParsed = false, settingsPresented = false;
@@ -893,6 +894,9 @@ int runPtyFrontend(const char *font,
     };
     const auto copyKey = [&](NativePane &pane, const KeyChord &chord) {
         const auto r = pane.v.copyMode->key(chord, pane.v.model(), pane.v.selection, copyJoinFullTuiRows);
+        if (r.unsupported) {
+            pane.copyRefusedAt = SDL_GetTicks64();
+        }
         if (r.action == CopyMode::Action::Copy) {
             clipboardError = SDL_SetClipboardText(r.text.c_str()) == 0 ? "" : "clipboard copy failed";
         }
@@ -3526,10 +3530,18 @@ int runPtyFrontend(const char *font,
                 }
                 else if (auto *copying = workspace.focusedPane(); copying && copying->v.copyMode) {
                     // One chord per ASCII character; anything else is ignored.
+                    bool other = false;
                     for (const char c : std::string_view(event.text.text)) {
                         if (copying->v.copyMode && c >= 32 && c < 127) {
                             copyKey(*copying, {int(c), false, false, false});
                         }
+                        else {
+                            other = true;
+                        }
+                    }
+                    if (other && copying->v.copyMode) { // å, ä, ö and the like.
+                        if (copying->v.copyMode->unsupportedKey().unsupported)
+                            copying->copyRefusedAt = SDL_GetTicks64();
                     }
                 }
                 else if (!mod.control) {
@@ -3798,8 +3810,18 @@ int runPtyFrontend(const char *font,
                 if (np.v.copyMode) {
                     // The program gets nothing. Printable keys arrive as text (below); named keys
                     // and Ctrl+letter are fed here.
+                    const SDL_Keycode sym = event.key.keysym.sym;
+                    const bool modifierOnly =
+                        sym == SDLK_LSHIFT || sym == SDLK_RSHIFT || sym == SDLK_LCTRL ||
+                        sym == SDLK_RCTRL || sym == SDLK_LALT || sym == SDLK_RALT ||
+                        sym == SDLK_LGUI || sym == SDLK_RGUI || sym == SDLK_CAPSLOCK ||
+                        sym == SDLK_NUMLOCKCLEAR || sym == SDLK_MODE;
                     if (code != 0 && (!printable || mod.control)) {
                         copyKey(np, {code, mod.control, mod.shift, mod.alt});
+                    }
+                    else if (code == 0 && !modifierOnly) {
+                        if (np.v.copyMode->unsupportedKey().unsupported)
+                            np.copyRefusedAt = SDL_GetTicks64();
                     }
                     continue;
                 }
@@ -4182,8 +4204,15 @@ int runPtyFrontend(const char *font,
             if (pane->v.copyMode) {
                 const std::string text = pane->v.copyMode->badge(model);
                 d.badge = std::make_unique<CellBuffer>(text.size(), 1);
+                // After a key copy mode does not use, the badge blinks three
+                // times: dark on amber and amber on dark (a change of
+                // brightness, not only of colour).
+                const Uint64 since = now - pane->copyRefusedAt;
+                const bool inverted = pane->copyRefusedAt != 0 && since < 900 && (since / 150) % 2 == 0;
+                const Rgb8 dark{20, 20, 20}, amber{255, 190, 60};
                 for (std::size_t i = 0; i < text.size(); ++i) {
-                    d.badge->at(i, 0) = FChar{char32_t(text[i]), Rgb8{20, 20, 20}, Rgb8{255, 190, 60}};
+                    d.badge->at(i, 0) =
+                        FChar{char32_t(text[i]), inverted ? amber : dark, inverted ? dark : amber};
                 }
                 d.badgeFrame.cells = d.badge->view();
                 d.badgeFrame.cursor.visible = false;
