@@ -159,11 +159,18 @@ socket, a broken-off handover, no daemon to take, across processes), and a run
 by hand: a matmux passthrough client attached during `matmux --daemon-upgrade`
 saw its program's output continue without a gap.
 
-Open (owner's decision):
-- Over ssh, `--ensure` could add `--take-over` so that connecting with a newer
-  matterm upgrades the remote daemon by itself. Only safe when the daemon run
-  is our own copy (an older one on PATH does not know the option).
-- The window could offer "Upgrade daemon" in the palette, or do it by itself
-  when the running daemon is older.
-- Daemons before 1.3.6 (the one running at the time of writing) cannot hand
-  over: they have to be stopped once more.
+Decided 2026-11-29 (owner): upgrades are automatic. A newer program takes an
+older daemon over by itself (daemonchoice.h `upgrade`, locally; over ssh the
+tunnel's `--ensure --take-over`, retried without the option when the daemon
+there is too old to know it, exit status 2). `--ensure --take-over` falls back
+to the old daemon as it is when the takeover fails and it is compatible, else
+starts one next to it. An older program and a newer daemon: compatible, used
+with a complaint ("update it"); incompatible, refused with "use a newer
+matterm or matmux" and no second daemon. Builds of the same version are not
+upgraded by themselves (which is newer cannot be told from the hash):
+`matmux --daemon-upgrade`.
+
+Open:
+- Daemons before 1.3.6 cannot hand over: they have to be stopped once more.
+- The window could get an "Upgrade daemon" palette entry (the same as
+  `matmux --daemon-upgrade`).

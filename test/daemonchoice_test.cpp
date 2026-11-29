@@ -28,6 +28,11 @@ struct World {
     std::vector<std::string> started, questions;
     bool answer = true;
     std::string startError;
+    // The takeover (docs/tasks/daemon-handover.md), as a program of `mine`.
+    bool canTakeOver = false;
+    mtd::Version mine = version(3, 7);
+    std::string takeOverError;
+    std::vector<std::pair<std::string, std::string>> takenOver;
     DaemonChoiceTools tools() {
         DaemonChoiceTools t;
         t.newSocket = "/s/" + ownName();
@@ -67,6 +72,17 @@ struct World {
             questions.push_back(question);
             return answer;
         };
+        if (canTakeOver) {
+            t.mine = mine;
+            t.takeOver = [this](const std::string &from, const std::string &socket) -> std::string {
+                if (!takeOverError.empty())
+                    return takeOverError;
+                takenOver.emplace_back(from, socket);
+                daemons[socket] = mine;
+                terminals[socket] = terminals[from];
+                return {};
+            };
+        }
         return t;
     }
 };
@@ -237,6 +253,80 @@ TEST_CASE("--daemon-socket on an incompatible daemon offers one next to it") {
                   std::to_string(v.breaking) + "." +
                   std::to_string(v.additive) + ".sock");
     EXPECT_EQ(w.questions.size(), std::size_t(1));
+}
+
+TEST_CASE("An older daemon that can hand over is upgraded; its terminals keep running") {
+    World w;
+    w.canTakeOver = true;
+    w.daemons["/s/daemon-1.3.6.sock"] = version(3, 6);
+    w.terminals["/s/daemon-1.3.6.sock"] = 4;
+    auto tools = w.tools();
+    tools.newSocket = "/s/daemon-1.3.7.sock";
+    const auto choice = chooseDaemon({}, tools);
+    EXPECT(choice.error.empty());
+    EXPECT_EQ(choice.socket, std::string("/s/daemon-1.3.7.sock"));
+    EXPECT_EQ(w.takenOver.size(), std::size_t(1));
+    EXPECT_EQ(w.takenOver.front().first, std::string("/s/daemon-1.3.6.sock"));
+    EXPECT(choice.note.find("upgraded the daemon from 1.3.6") != std::string::npos);
+    EXPECT(choice.note.find("4 terminals keep running") != std::string::npos);
+    EXPECT(w.questions.empty());
+    EXPECT(w.started.empty());
+}
+
+TEST_CASE("A daemon from before the handover is used as before, never taken over") {
+    World w;
+    w.canTakeOver = true;
+    w.daemons["/s/daemon-1.3.5.sock"] = version(3, 5);
+    auto tools = w.tools();
+    tools.newSocket = "/s/daemon-1.3.7.sock";
+    const auto choice = chooseDaemon({}, tools);
+    EXPECT(w.takenOver.empty());
+    EXPECT_EQ(choice.socket, std::string("/s/daemon-1.3.5.sock"));
+}
+
+TEST_CASE("An upgrade that fails falls back to the old daemon and says why") {
+    World w;
+    w.canTakeOver = true;
+    w.takeOverError = "it went away";
+    w.daemons["/s/daemon-1.3.6.sock"] = version(3, 6);
+    auto tools = w.tools();
+    tools.newSocket = "/s/daemon-1.3.7.sock";
+    const auto choice = chooseDaemon({}, tools);
+    EXPECT_EQ(choice.socket, std::string("/s/daemon-1.3.6.sock"));
+    EXPECT(choice.note.find("could not upgrade") != std::string::npos);
+    EXPECT(choice.note.find("it went away") != std::string::npos);
+}
+
+TEST_CASE("A newer compatible daemon is used with a complaint, never taken over") {
+    World w;
+    w.canTakeOver = true;
+    w.mine = version(3, 6);
+    w.daemons["/s/daemon-1.3.9.sock"] = version(3, 9);
+    auto tools = w.tools();
+    tools.newSocket = "/s/daemon-1.3.6.sock";
+    const auto choice = chooseDaemon({}, tools);
+    EXPECT(choice.error.empty());
+    EXPECT_EQ(choice.socket, std::string("/s/daemon-1.3.9.sock"));
+    EXPECT(choice.note.find("older than the daemon") != std::string::npos);
+    EXPECT(w.takenOver.empty());
+}
+
+TEST_CASE("A newer incompatible daemon is refused: no second daemon next to it") {
+    World w;
+    w.canTakeOver = true;
+    w.mine = version(3, 6);
+    w.daemons["/s/daemon-1.4.0.sock"] = version(4, 0);
+    auto tools = w.tools();
+    tools.newSocket = "/s/daemon-1.3.6.sock";
+    const auto choice = chooseDaemon({}, tools);
+    EXPECT(choice.socket.empty());
+    EXPECT(choice.error.find("use a newer matterm or matmux") != std::string::npos);
+    EXPECT(w.started.empty());
+    EXPECT(w.questions.empty());
+    // Also when it is named with --daemon-socket.
+    DaemonChoiceRequest named;
+    named.socket = "/s/daemon-1.4.0.sock";
+    EXPECT(!chooseDaemon(named, tools).error.empty());
 }
 
 TEST_SUIT_END

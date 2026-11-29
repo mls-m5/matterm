@@ -123,6 +123,13 @@ inline std::string selectDaemon(DaemonOptions &options,
                                                          : socket);
     };
     tools.ask = askOnTerminal;
+    if (!remote) { // Over ssh the other computer's --ensure does it.
+        tools.takeOver = [newSocket = tools.newSocket](const std::string &from,
+                                                       const std::string &socket) {
+            return frontend::startDaemon(socket == newSocket ? std::string() : socket,
+                                         frontend::daemonExecutable(), from);
+        };
+    }
     frontend::DaemonChoiceRequest request;
     request.socket = options.socketPath;
     request.offerNew = !remote;

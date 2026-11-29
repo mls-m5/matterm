@@ -274,15 +274,30 @@ public:
                        std::chrono::milliseconds(options.timeoutMs);
         }
         ask = commandArguments(options, daemonPath);
-        if (!runPhaseCapture(options,
-                             SshPhase::RemoteEnsure,
-                             options.ssh,
-                             ask,
-                             deadline,
-                             output,
-                             error,
-                             {},
-                             &status)) {
+        bool ensured = runPhaseCapture(options,
+                                       SshPhase::RemoteEnsure,
+                                       options.ssh,
+                                       ask,
+                                       deadline,
+                                       output,
+                                       error,
+                                       {},
+                                       &status);
+        if (!ensured && status == 2) {
+            // A daemon there from before --take-over: its usage error.
+            error.clear();
+            output.clear();
+            ensured = runPhaseCapture(options,
+                                      SshPhase::RemoteEnsure,
+                                      options.ssh,
+                                      commandArguments(options, daemonPath, false),
+                                      deadline,
+                                      output,
+                                      error,
+                                      {},
+                                      &status);
+        }
+        if (!ensured) {
             const bool missing =
                 status == 127 || error.find("not found") != std::string::npos ||
                 error.find("No such file") != std::string::npos;
@@ -353,14 +368,28 @@ public:
         const auto deadline = std::chrono::steady_clock::now() +
                               std::chrono::milliseconds(options_.timeoutMs);
         std::string output;
-        if (!runCapture(options_.ssh,
-                        commandArguments(options_, daemonPath_),
-                        deadline,
-                        output,
-                        error,
-                        {},
-                        nullptr,
-                        cancel)) {
+        int status = 0;
+        bool ensured = runCapture(options_.ssh,
+                                  commandArguments(options_, daemonPath_),
+                                  deadline,
+                                  output,
+                                  error,
+                                  {},
+                                  &status,
+                                  cancel);
+        if (!ensured && status == 2) { // Before --take-over: without it.
+            error.clear();
+            output.clear();
+            ensured = runCapture(options_.ssh,
+                                 commandArguments(options_, daemonPath_, false),
+                                 deadline,
+                                 output,
+                                 error,
+                                 {},
+                                 &status,
+                                 cancel);
+        }
+        if (!ensured) {
             error = "ssh " + options_.host + ": " + error;
             return false;
         }
@@ -493,13 +522,18 @@ private:
         }
     }
 
-    // `ssh ... -- host DAEMON --ensure --print-socket [--daemon-socket PATH]`.
-    static std::vector<std::string> commandArguments(const SshTunnelOptions &options, const std::string &daemon) {
+    // `ssh ... -- host DAEMON --ensure [--take-over] --print-socket [--daemon-socket PATH]`.
+    // --take-over: a daemon there that is older than this one gives its
+    // terminals to it (docs/tasks/daemon-handover.md).
+    static std::vector<std::string> commandArguments(const SshTunnelOptions &options, const std::string &daemon,
+                                                     bool takeOver = true) {
         std::vector<std::string> ask = baseArguments(options);
         ask.push_back("--");
         ask.push_back(options.host);
         ask.push_back(daemon);
         ask.push_back("--ensure");
+        if (takeOver)
+            ask.push_back("--take-over");
         ask.push_back("--print-socket");
         if (!options.remoteSocket.empty()) {
             ask.push_back("--daemon-socket");

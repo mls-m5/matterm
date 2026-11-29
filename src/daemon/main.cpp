@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <memory>
 #include <string>
 #include <tuple>
 #include <sys/socket.h>
@@ -149,7 +150,10 @@ int main(int argc, char **argv) {
                     (void)std::printf("%s\n", socket.c_str());
                 return 0;
             }
-            config.takeOverFrom = socket;
+            // A daemon before 1.3.6 cannot hand over: --ensure then uses it
+            // (or starts one next to it) as before.
+            if (!ensure || mtd::canHandOver(v))
+                config.takeOverFrom = socket;
             break;
         }
         if (config.takeOverFrom.empty() && !ensure) {
@@ -186,8 +190,14 @@ int main(int argc, char **argv) {
             char buf[512];
             const auto n = ::read(ready[0], buf, sizeof buf - 1);
             if (n >= 1 && buf[0] == 0) {
-                if (n > 1) (void)std::fprintf(stderr, "matterm-daemon: %.*s\n", int(n - 1), buf + 1);
-                if (printSocket) (void)std::printf("%s\n", config.socketPath.c_str());
+                // "\0SOCKET\nNOTE": the socket to use, and what happened.
+                const std::string text(buf + 1, std::size_t(n - 1));
+                const auto line = text.find('\n');
+                const std::string socket = text.substr(0, line);
+                const std::string note =
+                    line == std::string::npos ? std::string() : text.substr(line + 1);
+                if (!note.empty()) (void)std::fprintf(stderr, "matterm-daemon: %s\n", note.c_str());
+                if (printSocket) (void)std::printf("%s\n", socket.c_str());
                 return 0;
             }
             if (n > 1) (void)std::fprintf(stderr, "matterm-daemon: %.*s\n", int(n - 1), buf + 1);
@@ -197,9 +207,37 @@ int main(int argc, char **argv) {
         ::setsid();
     }
     const std::string takeOverFrom = config.takeOverFrom;
-    mtd::Daemon d(std::move(config));
+    const auto fallback = config; // Without the takeover, should it fail.
+    auto d = std::make_unique<mtd::Daemon>(std::move(config));
     std::string error;
-    if (!d.start(error)) {
+    std::string note;
+    bool started = d->start(error);
+    if (!started && takingOver && ensure) {
+        // --ensure must give a daemon: the old one as it is when we can work
+        // with it, else a new one next to it.
+        const auto failed = "could not take over " + takeOverFrom + " (" + error + ")";
+        std::string why;
+        const auto info = frontend::probeDaemon(takeOverFrom, why, 1000);
+        if (info && mtd::compatibility(mtd::ownVersion(), info->version) !=
+                        mtd::Compatibility::Incompatible) {
+            const std::string ok = std::string(1, '\0') + takeOverFrom + "\n" + failed +
+                                   "; using it as it is";
+            if (detach) {
+                [[maybe_unused]] const auto w = ::write(ready[1], ok.data(), ok.size());
+            }
+            else {
+                (void)std::fprintf(stderr, "matterm-daemon: %s\n", ok.c_str() + 1);
+            }
+            return 0;
+        }
+        auto plain = fallback;
+        plain.takeOverFrom.clear();
+        d = std::make_unique<mtd::Daemon>(std::move(plain));
+        error.clear();
+        started = d->start(error);
+        note = failed + "; started a new daemon next to it";
+    }
+    if (!started) {
         if (detach) {
             const std::string msg = '\1' + error;
             [[maybe_unused]] const auto w = ::write(ready[1], msg.data(), msg.size());
@@ -209,14 +247,13 @@ int main(int argc, char **argv) {
         }
         return 1;
     }
-    std::string note;
-    if (takingOver)
-        note = "took over " + std::to_string(d.takenOver()) + " terminals from " +
+    if (takingOver && note.empty())
+        note = "took over " + std::to_string(d->takenOver()) + " terminals from " +
                takeOverFrom;
     if (!detach && !note.empty())
         (void)std::fprintf(stderr, "matterm-daemon: %s\n", note.c_str());
     if (detach) {
-        const std::string ok = std::string(1, '\0') + note;
+        const std::string ok = std::string(1, '\0') + fallback.socketPath + "\n" + note;
         [[maybe_unused]] const auto w = ::write(ready[1], ok.data(), ok.size());
         ::close(ready[1]);
         const int null = ::open("/dev/null", O_RDWR);
@@ -227,6 +264,6 @@ int main(int argc, char **argv) {
             if (null > 2) ::close(null);
         }
     }
-    d.run();
+    d->run();
     return 0;
 }

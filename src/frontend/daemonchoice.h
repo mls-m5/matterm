@@ -29,8 +29,14 @@ struct DaemonChoiceTools {
     std::function<std::string(const std::string &socket)> start;
     // A yes/no question to the user; false when nobody can answer.
     std::function<bool(const std::string &question)> ask;
+    // Starts our daemon on `socket`, taking over the terminals of the daemon on
+    // `from` (docs/tasks/daemon-handover.md): empty when done, else the reason.
+    // Unset: never (another computer, where the ssh side does it).
+    std::function<std::string(const std::string &from, const std::string &socket)> takeOver;
     // The socket a new daemon of this build gets when none is chosen.
     std::string newSocket;
+    // This program's version (tests pretend another).
+    mtd::Version mine = mtd::ownVersion();
 };
 
 struct DaemonChoice {
@@ -99,10 +105,59 @@ inline DaemonChoice startNew(const std::string &socket,
 }
 } // namespace detail
 
+namespace detail {
+inline bool olderThan(const mtd::Version &a, const mtd::Version &b) {
+    return std::tie(a.format, a.breaking, a.additive) < std::tie(b.format, b.breaking, b.additive);
+}
+// A daemon newer than this program: it may work (compatible, with a
+// complaint) or not at all (refused: a newer program is needed; a second, older
+// daemon next to it would only split the terminals).
+inline std::optional<DaemonChoice> newerDaemon(const std::string &socket, const DaemonInfo &info,
+                                               const mtd::Version &mine) {
+    if (!olderThan(mine, info.version))
+        return std::nullopt;
+    DaemonChoice choice;
+    if (mtd::compatibility(mine, info.version) == mtd::Compatibility::Incompatible) {
+        choice.error = "the daemon on " + socket + " is " + mtd::toString(info.version) +
+                       ", newer than this program (" + mtd::toString(mine) +
+                       "), and they cannot work together: use a newer matterm or matmux";
+        return choice;
+    }
+    choice.socket = socket;
+    choice.note = "this program (" + mtd::toString(mine) + ") is older than the daemon on " + socket +
+                  " (" + mtd::toString(info.version) + "); it works, but update it";
+    return choice;
+}
+// An older daemon that can hand over gives its terminals to ours. Nullopt when
+// it cannot (or there is no way to start ours): then as before.
+inline std::optional<DaemonChoice> upgrade(const std::string &socket, const DaemonInfo &info,
+                                           const std::string &newSocket, const DaemonChoiceTools &tools,
+                                           std::string &failed) {
+    const auto &mine = tools.mine;
+    if (!tools.takeOver || !olderThan(info.version, mine) || !mtd::canHandOver(info.version))
+        return std::nullopt;
+    if (auto error = tools.takeOver(socket, newSocket); !error.empty()) {
+        failed = "could not upgrade the daemon on " + socket + ": " + error;
+        return std::nullopt;
+    }
+    DaemonChoice choice;
+    choice.socket = newSocket;
+    choice.note = "upgraded the daemon from " + mtd::toString(info.version) + " to " + mtd::toString(mine) +
+                  "; its " + terminalsOf(info) + " keep running";
+    return choice;
+}
+inline DaemonChoice withNote(DaemonChoice choice, const std::string &failed) {
+    if (!failed.empty())
+        choice.note = choice.note.empty() ? failed : failed + "; " + choice.note;
+    return choice;
+}
+} // namespace detail
+
 inline DaemonChoice chooseDaemon(const DaemonChoiceRequest &request,
                                  const DaemonChoiceTools &tools) {
     DaemonChoice choice;
-    const auto mine = mtd::ownVersion();
+    const auto mine = tools.mine;
+    std::string failed; // An upgrade that did not work, for the note.
     const std::string stopHint =
         " The old one keeps running; 'matterm --daemon-list' shows the daemons "
         "and 'matterm --daemon-stop' ends one.";
@@ -117,6 +172,15 @@ inline DaemonChoice chooseDaemon(const DaemonChoiceRequest &request,
         if (!info) {
             return detail::startNew(request.socket, {}, request, tools);
         }
+        if (auto newer = detail::newerDaemon(request.socket, *info, mine))
+            return *newer;
+        if (auto up = detail::upgrade(
+                request.socket, *info,
+                mtd::versionedSiblingSocket(request.socket, mine.format, mine.breaking, mine.additive),
+                tools, failed)) {
+            up->socket = request.socket; // It answers there too, now ours.
+            return *up;
+        }
         const auto relation = mtd::compatibility(mine, info->version);
         if (relation == mtd::Compatibility::Same) {
             choice.socket = request.socket;
@@ -124,6 +188,7 @@ inline DaemonChoice chooseDaemon(const DaemonChoiceRequest &request,
         else if (relation != mtd::Compatibility::Incompatible) {
             choice.socket = request.socket;
             choice.note = note(*info, request.socket);
+            choice = detail::withNote(choice, failed);
         }
         else {
             const std::string sibling = mtd::versionedSiblingSocket(
@@ -160,6 +225,21 @@ inline DaemonChoice chooseDaemon(const DaemonChoiceRequest &request,
                 .emplace_back(socket, *info);
         }
     }
+    // The newest daemon decides: newer than us (complain or refuse), or older
+    // and able to hand over (upgraded, its terminals keep running).
+    {
+        std::vector<std::pair<std::string, DaemonInfo>> all = compatible;
+        all.insert(all.end(), incompatible.begin(), incompatible.end());
+        if (!all.empty()) {
+            const auto newest = std::max_element(all.begin(), all.end(), [](const auto &a, const auto &b) {
+                return detail::older(a.second, b.second);
+            });
+            if (auto newer = detail::newerDaemon(newest->first, newest->second, mine))
+                return *newer;
+            if (auto up = detail::upgrade(newest->first, newest->second, tools.newSocket, tools, failed))
+                return *up;
+        }
+    }
     if (compatible.empty()) {
         std::string why;
         if (!incompatible.empty()) {
@@ -180,6 +260,7 @@ inline DaemonChoice chooseDaemon(const DaemonChoiceRequest &request,
         mtd::Compatibility::Same) {
         choice.note = note(best.second, best.first);
     }
+    choice = detail::withNote(choice, failed);
     if (compatible.size() > 1) {
         std::string list;
         for (const auto &c : compatible) {

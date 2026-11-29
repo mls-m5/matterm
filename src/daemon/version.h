@@ -129,4 +129,13 @@ inline Compatibility compatibility(const Version &mine, const Version &daemon) {
     return Compatibility::Same;
 }
 
+// True for a daemon that can hand its terminals over to a newer one
+// (HandOver, docs/tasks/daemon-handover.md): from 1.3.6 on, and every later
+// breaking or format version (HandOver is frozen).
+inline bool canHandOver(const Version &v) {
+    if (v.format != 1)
+        return v.format > 1;
+    return v.breaking > 3 || (v.breaking == 3 && v.additive >= 6);
+}
+
 } // namespace mtd

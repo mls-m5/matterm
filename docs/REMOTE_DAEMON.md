@@ -133,6 +133,15 @@ does not answer the handshake (too old) is found by the pid of the process behin
 With `--daemon-host` the same commands run `matmux` on the other computer (copied there first if
 needed, as for the daemon). `matterm-daemon --ensure` reuses a compatible daemon on any socket name.
 
+**Upgrades (2026-11-29).** From control version 1.3.6 a daemon can hand its terminals over to a newer
+one without ending their programs (docs/tasks/daemon-handover.md). A newer matterm or matmux does it by
+itself: locally when the running daemon is older, and over `--daemon-host` the other computer's
+`matterm-daemon --ensure --take-over` does the same. The clients attached to the old daemon attach again
+within a second. `matmux --daemon-upgrade` does it by hand (also for a build of the same version).
+A daemon older than 1.3.6 cannot hand over: it is used as before until it is stopped once. An older
+program meets a newer daemon: compatible, it works with a note asking to update it; incompatible, it
+is refused (no second, older daemon is started next to it).
+
 ### Security
 
 * Remote side: sshd runs the forwarded connection as the account you logged in as, so the daemon's

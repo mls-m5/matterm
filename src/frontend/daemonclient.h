@@ -246,13 +246,20 @@ inline std::string daemonExecutable() {
 // Starts `matterm-daemon --daemonize` (with --daemon-socket when a path is
 // given) and waits for it to report that the socket is ready. Safe after
 // threads exist (posix_spawn). Empty on success, else what went wrong.
+// `takeOverFrom`: the daemon whose terminals the new one takes over
+// (docs/tasks/daemon-handover.md); the programs keep running.
 inline std::string startDaemon(
     const std::string &socketPath,
-    const std::string &executable = daemonExecutable()) {
+    const std::string &executable = daemonExecutable(),
+    const std::string &takeOverFrom = {}) {
     std::vector<std::string> args = {executable, "--daemonize"};
     if (!socketPath.empty()) {
         args.push_back("--daemon-socket");
         args.push_back(socketPath);
+    }
+    if (!takeOverFrom.empty()) {
+        args.push_back("--take-over-from");
+        args.push_back(takeOverFrom);
     }
     std::vector<char *> argv;
     for (auto &a : args) {
