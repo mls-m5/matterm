@@ -180,9 +180,10 @@ std::string InputEncoder::key(Key key,
     case Key::Enter:
         return text("\r", mod.alt);
     case Key::Backspace:
-        // Ctrl+Backspace deletes a word: ^W (unix-word-rubout) is what shells and
-        // most line editors bind that to; plain Backspace stays DEL.
-        return text(mod.control ? "\x17" : "\x7f", mod.alt);
+        // DEL (^?, kbs of xterm-256color); Ctrl+Backspace ^H, as xterm, VTE,
+        // kitty and Windows Terminal send it, so that a program can tell it
+        // from Ctrl+W (^W); Alt adds ESC.
+        return text(mod.control ? "\x08" : "\x7f", mod.alt);
     case Key::Tab:
         return mod.shift ? "\x1b[Z" : text("\t", mod.alt);
     case Key::Escape:

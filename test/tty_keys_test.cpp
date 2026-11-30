@@ -47,8 +47,14 @@ TEST_CASE("Word keys: Alt+Backspace, Alt+D, Ctrl+Delete, Ctrl and Alt with the "
     EXPECT(k.is(Key::Type::Delete) && !k.ctrl && !k.alt);
     one("\x1b[D");
     EXPECT(k.is(Key::Type::Left) && !k.ctrl && !k.alt);
-    one("\x17"); // Ctrl+Backspace arrives as Ctrl-W.
+    one("\x17"); // Ctrl-W
     EXPECT(k.is(Key::Type::Ctrl) && k.text == "w");
+    one("\x08"); // Ctrl+Backspace (^H): a Backspace with Ctrl, not Ctrl-W.
+    EXPECT(k.is(Key::Type::Backspace) && k.ctrl && !k.alt);
+    one("\x7f"); // Backspace
+    EXPECT(k.is(Key::Type::Backspace) && !k.ctrl && !k.alt);
+    one("\x1b\x08"); // Ctrl+Alt+Backspace
+    EXPECT(k.is(Key::Type::Backspace) && k.ctrl && k.alt);
 }
 
 TEST_CASE("UTF-8 split across chunks") {

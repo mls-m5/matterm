@@ -233,7 +233,7 @@ title row's background and `░` the body's (not drawn in the real thing):
 ### Input
 
 Word keys (also at the Mattrix OS prompt): Ctrl-W, Alt+Backspace and Ctrl+Backspace
-(terminals send it as Ctrl-W) delete a word back; Alt+D and Ctrl+Delete a word
+(^H from matterm, xterm, VTE and kitty) delete a word back; Alt+D and Ctrl+Delete a word
 forward; Ctrl+Left/Right and Alt+B/Alt+F move by words.
 
 One-line editor (Backspace, Ctrl-U/W/A/E, arrows), 200 characters with a visible

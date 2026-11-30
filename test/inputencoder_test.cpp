@@ -126,11 +126,17 @@ TEST_CASE("Ctrl Meta modifiers and special keys preserve intended bytes") {
     {
         InputEncoder::Modifiers control;
         control.control = true;
-        // Ctrl+Backspace deletes a word (^W), Alt+Backspace stays ESC DEL.
-        EXPECT_EQ(InputEncoder::key(Key::Backspace, control, {}), std::string("\x17"));
+        // Ctrl+Backspace is ^H, not ^W (a program tells it from Ctrl+W);
+        // Alt+Backspace stays ESC DEL; Ctrl+W stays ^W.
+        EXPECT_EQ(InputEncoder::key(Key::Backspace, control, {}), std::string("\x08"));
         InputEncoder::Modifiers alt;
         alt.alt = true;
         EXPECT_EQ(InputEncoder::key(Key::Backspace, alt, {}), std::string("\x1b\x7f"));
+        InputEncoder::Modifiers both;
+        both.control = both.alt = true;
+        EXPECT_EQ(InputEncoder::key(Key::Backspace, both, {}), std::string("\x1b\x08"));
+        EXPECT_EQ(InputEncoder::control('w'), std::string("\x17"));
+        EXPECT(InputEncoder::key(Key::Backspace, control, {}) != InputEncoder::control('w'));
     }
     EXPECT_EQ(InputEncoder::key(Key::Tab, {true, false, false}, {}),
               std::string("\x1b[Z"));

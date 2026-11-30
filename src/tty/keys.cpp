@@ -358,9 +358,14 @@ void KeyDecoder::step(unsigned char byte, bool last, std::vector<Key> &out) {
             }
             break;
         case 0x7f:
-        case 0x08:
             out.push_back(simple(Key::Type::Backspace));
             break;
+        case 0x08: { // ^H: Ctrl+Backspace in xterm, VTE, kitty and matterm.
+            Key key = simple(Key::Type::Backspace);
+            key.ctrl = true;
+            out.push_back(std::move(key));
+            break;
+        }
         case '\t':
             out.push_back(simple(Key::Type::Tab));
             break;
