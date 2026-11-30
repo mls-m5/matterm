@@ -20,6 +20,9 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 using namespace frontend;
 using std::chrono::milliseconds;
@@ -205,6 +208,65 @@ std::vector<int> numbersOf(TerminalView &view) {
 }
 } // namespace
 
+namespace {
+// A TCP server on 127.0.0.1 that answers every line with ">" and the line: the server "on the other
+// computer" that a forwarded port reaches.
+struct EchoServer {
+    int listener = -1;
+    int port = 0;
+    std::thread thread;
+    EchoServer() {
+        listener = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        ::bind(listener, reinterpret_cast<sockaddr *>(&a), sizeof a);
+        socklen_t n = sizeof a;
+        ::getsockname(listener, reinterpret_cast<sockaddr *>(&a), &n);
+        port = ntohs(a.sin_port);
+        ::listen(listener, 8);
+        thread = std::thread([this] {
+            for (;;) {
+                const int c = ::accept(listener, nullptr, nullptr);
+                if (c < 0)
+                    return;
+                char buffer[256];
+                const auto got = ::read(c, buffer, sizeof buffer);
+                if (got > 0) {
+                    const std::string reply = ">" + std::string(buffer, std::size_t(got));
+                    [[maybe_unused]] const auto w = ::write(c, reply.data(), reply.size());
+                }
+                ::close(c);
+            }
+        });
+    }
+    ~EchoServer() {
+        ::shutdown(listener, SHUT_RDWR);
+        thread.join();
+        ::close(listener);
+    }
+};
+
+// Connects to 127.0.0.1:port, says `text`, returns the answer ("" when nobody answers).
+std::string askPort(int port, const std::string &text) {
+    const int s = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(std::uint16_t(port));
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    std::string answer;
+    if (::connect(s, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0 &&
+        ::write(s, text.data(), text.size()) == ssize_t(text.size())) {
+        char buffer[256];
+        ssize_t got;
+        while ((got = ::read(s, buffer, sizeof buffer)) > 0)
+            answer.append(buffer, std::size_t(got));
+    }
+    ::close(s);
+    return answer;
+}
+} // namespace
+
 TEST_SUIT_BEGIN(SshTunnel)
 
 TEST_CASE("The daemon over a tunnel: started there, reached here, a terminal runs in it") {
@@ -348,6 +410,74 @@ TEST_CASE("A tunnel whose ssh ends says so") {
     // Kill what the tunnel started: the user closed the laptop.
     EXPECT_EQ(::kill(tunnel->processId(), SIGTERM), 0);
     EXPECT(until([&] { return !tunnel->alive(); }, 5000));
+    tunnel.reset();
+    stopRemote(fake.dir.path + "/remote.sock");
+}
+
+TEST_CASE("Forward port: a port there is reached here, kept over a reconnect, closed again") {
+    Fake fake;
+    EchoServer server;
+    std::string error;
+    auto tunnel = SshTunnel::open(fake.options(), error);
+    EXPECT(tunnel != nullptr);
+    const auto local = firstFreePort(server.port + 1);
+    EXPECT(local.has_value());
+    const PortForward f{*local, server.port};
+    EXPECT(tunnel->addPortForward(f, error));
+    EXPECT_EQ(askPort(f.local, "hello"), std::string(">hello"));
+    EXPECT(tunnel->portForwards() == std::vector<PortForward>{f});
+
+    // The same local port twice: refused with the words of ssh, the first one stays.
+    EXPECT(!tunnel->addPortForward(f, error));
+    EXPECT(error.find("already in use") != std::string::npos);
+    EXPECT_EQ(tunnel->portForwards().size(), std::size_t(1));
+
+    // The connection ends and comes back: the port is forwarded again by itself.
+    EXPECT_EQ(::kill(tunnel->processId(), SIGTERM), 0);
+    EXPECT(until([&] { return !tunnel->alive(); }, 5000));
+    EXPECT(tunnel->reconnect(error));
+    EXPECT(tunnel->takeForwardNotes().empty());
+    EXPECT_EQ(askPort(f.local, "again"), std::string(">again"));
+
+    EXPECT(tunnel->removePortForward(f.local, error));
+    EXPECT(tunnel->portForwards().empty());
+    EXPECT(until([&] { return localPortFree(f.local); }, 5000));
+    EXPECT(!tunnel->removePortForward(f.local, error));
+
+    // The master is ssh's own: its control socket is in our private directory, given with -S.
+    const auto calls = fileText(fake.log);
+    EXPECT(calls.find("\"-M\"") != std::string::npos);
+    EXPECT(calls.find("\"-O\", \"forward\"") != std::string::npos);
+    EXPECT(calls.find("\"-O\", \"cancel\"") != std::string::npos);
+    tunnel.reset();
+    stopRemote(fake.dir.path + "/remote.sock");
+}
+
+TEST_CASE("Forward port: one that cannot be made again after a reconnect is dropped and said") {
+    Fake fake;
+    EchoServer server;
+    std::string error;
+    auto tunnel = SshTunnel::open(fake.options(), error);
+    EXPECT(tunnel != nullptr);
+    const auto local = firstFreePort(server.port + 1);
+    EXPECT(tunnel->addPortForward({*local, server.port}, error));
+    EXPECT_EQ(::kill(tunnel->processId(), SIGTERM), 0);
+    EXPECT(until([&] { return !tunnel->alive(); }, 5000));
+    EXPECT(until([&] { return localPortFree(*local); }, 5000));
+    // Something else took the port meanwhile.
+    const int squatter = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(std::uint16_t(*local));
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    EXPECT_EQ(::bind(squatter, reinterpret_cast<sockaddr *>(&a), sizeof a), 0);
+    EXPECT(tunnel->reconnect(error));
+    const auto notes = tunnel->takeForwardNotes();
+    EXPECT_EQ(notes.size(), std::size_t(1));
+    EXPECT(!notes.empty() && notes[0].find("localhost:" + std::to_string(*local)) != std::string::npos);
+    EXPECT(tunnel->portForwards().empty());
+    EXPECT(tunnel->takeForwardNotes().empty());
+    ::close(squatter);
     tunnel.reset();
     stopRemote(fake.dir.path + "/remote.sock");
 }

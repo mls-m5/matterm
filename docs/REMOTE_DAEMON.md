@@ -182,6 +182,26 @@ round; it never blocks.
   80 numbered lines arrive once each in order; back-off and giving up; retry by hand; a slow link
   (`FAKE_SSH_DELAY`) never makes `tick()` take more than 200 ms; close during an attempt.
 
+### Forward port (2026-11-30)
+
+The palette entry "Forward port..." (only with `--daemon-host`) makes a TCP port of the other computer
+reachable on this one, so that a browser here opens a server that runs there: type `8080` and
+`http://localhost:8080` here reaches `localhost:8080` there. When the port is busy here the next free one
+is used and named; `LOCAL:REMOTE` asks for a given local port. "Stop forwarding port..." lists the open
+ones and closes the chosen one.
+
+* The tunnel's ssh is a ControlMaster (`-M -S`, the control socket in the same 0700 directory as the
+  daemon's socket, `ControlPersist=no`), and a forward is `ssh -S CONTROL -O forward -L
+  127.0.0.1:LOCAL:localhost:REMOTE`: no new login, and it ends with the window. The user's own
+  ControlMaster/ControlPath settings do not apply to this ssh.
+* It listens on 127.0.0.1 only; other computers on the network cannot use it. Like any `ssh -L`, other
+  local users of this computer can connect to it.
+* A reconnect starts a new ssh, and the forwards are made again on it; one that cannot be (its port was
+  taken meanwhile) is dropped and the window says so.
+* Tests: `test/sshtunnel_test.cpp` (a TCP server reached through the forward, kept over a reconnect,
+  closed; a port taken during a reconnect), `test/daemoncommands_test.cpp` (what is typed, free ports,
+  the entries). `test/fakessh.py` plays the master and `ssh -O`.
+
 ### Not covered by the prototype
 
 * Opening the tunnel the first time blocks start-up (up to 20 s, one line on stderr); a reconnect does

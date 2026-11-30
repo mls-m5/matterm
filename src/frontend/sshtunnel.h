@@ -11,6 +11,10 @@
 //   3. Wait until LOCAL accepts connections (that is, the remote daemon answered through the
 //      tunnel), watching the ssh process meanwhile.
 //
+// The ssh of step 2 is a ControlMaster with its control socket in the same private directory, so
+// that ports can be forwarded through it later without logging in again (`ssh -O forward`,
+// "Forward port..." in the palette, portforward.h).
+//
 // Who is who: the daemon checks SO_PEERCRED of what connects to it. Through the tunnel that is
 // sshd's child running as the account you logged in as, so the daemon accepts exactly the
 // account it belongs to. Our side checks the same of the local socket (UnixSocketChannel): the
@@ -19,6 +23,7 @@
 // Blocking calls, for startup; the tunnel object lives as long as the window does.
 #include "daemonclient.h"
 #include "daemoninstall.h"
+#include "portforward.h"
 #include "sha256.h"
 #include "sshphase.h"
 #include "sshhost.h"
@@ -46,6 +51,7 @@
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace frontend {
@@ -402,13 +408,62 @@ public:
             return false;
         }
         remote_ = remote;
-        return startForward(deadline, cancel, error);
+        if (!startForward(deadline, cancel, error))
+            return false;
+        restoreForwards();
+        return true;
+    }
+
+    // Makes port `f.remote` on the other computer reachable at 127.0.0.1:`f.local` here, through
+    // the running ssh (no new login). Kept over reconnects. Blocks briefly (a local exchange with
+    // the ssh process).
+    bool addPortForward(const PortForward &f, std::string &error) {
+        if (!muxForward("forward", f, error))
+            return false;
+        std::lock_guard lock(mutex_);
+        forwards_.push_back(f);
+        return true;
+    }
+    // Closes the forward at local port `local`; false when there is none.
+    bool removePortForward(int local, std::string &error) {
+        std::optional<PortForward> found;
+        {
+            std::lock_guard lock(mutex_);
+            for (auto it = forwards_.begin(); it != forwards_.end(); ++it) {
+                if (it->local == local) {
+                    found = *it;
+                    forwards_.erase(it);
+                    break;
+                }
+            }
+        }
+        if (!found) {
+            error = "no port is forwarded at " + std::to_string(local);
+            return false;
+        }
+        // A tunnel that is down has nothing to cancel; the forward is simply not restored.
+        if (alive() && !muxForward("cancel", *found, error))
+            return false;
+        return true;
+    }
+    std::vector<PortForward> portForwards() const {
+        std::lock_guard lock(mutex_);
+        return forwards_;
+    }
+    // Forwards that could not be made again after a reconnect (dropped), with the reason; taken
+    // once.
+    std::vector<std::string> takeForwardNotes() {
+        std::lock_guard lock(mutex_);
+        return std::exchange(forwardNotes_, {});
     }
 
     ~SshTunnel() {
         stopProcess();
         if (!socket_.empty()) {
             ::unlink(socket_.c_str());
+        }
+        if (!control_.empty()) {
+            ::unlink(control_.c_str());
         }
         if (!errorFile_.empty()) {
             ::unlink(errorFile_.c_str());
@@ -471,6 +526,50 @@ private:
             ::kill(pid, SIGKILL);
             ::waitpid(pid, &status, 0);
         }
+        // A master that was killed leaves its control socket; the next one could not make its own.
+        if (!control_.empty())
+            ::unlink(control_.c_str());
+    }
+
+    // `ssh -S CONTROL -O forward|cancel -L SPEC host`: asks the running master.
+    bool muxForward(const char *what, const PortForward &f, std::string &error) {
+        if (!alive()) {
+            error = "not connected to " + options_.host;
+            return false;
+        }
+        std::vector<std::string> arguments = baseArguments(options_);
+        arguments.insert(arguments.end(),
+                         {"-S", control_, "-O", what, "-L", forwardSpec(f), "--", options_.host});
+        std::string output;
+        if (!runCapture(options_.ssh, arguments,
+                        std::chrono::steady_clock::now() + std::chrono::milliseconds(5000),
+                        output, error)) {
+            error = "ssh " + options_.host + ": " + error;
+            return false;
+        }
+        return true;
+    }
+
+    // After a reconnect the new master has none of the forwards: made again; those that fail are
+    // dropped and said once (takeForwardNotes).
+    void restoreForwards() {
+        std::vector<PortForward> wanted;
+        {
+            std::lock_guard lock(mutex_);
+            wanted.swap(forwards_);
+        }
+        for (const auto &f : wanted) {
+            std::string why;
+            if (muxForward("forward", f, why)) {
+                std::lock_guard lock(mutex_);
+                forwards_.push_back(f);
+            }
+            else {
+                std::lock_guard lock(mutex_);
+                forwardNotes_.push_back("localhost:" + std::to_string(f.local) +
+                                        " is no longer forwarded (" + why + ")");
+            }
+        }
     }
 
     // `ssh -N -L local:remote host`, then wait until the remote daemon answers
@@ -482,6 +581,14 @@ private:
         std::vector<std::string> forward = baseArguments(options_);
         forward.insert(forward.end(),
                        {"-N",
+                        // Our own master: ports are forwarded through it later. The user's own
+                        // ControlMaster/ControlPath do not apply to it (-M and -S override them);
+                        // no ControlPersist, so it ends with the window.
+                        "-M",
+                        "-S",
+                        control_,
+                        "-o",
+                        "ControlPersist=no",
                         "-o",
                         "ExitOnForwardFailure=yes",
                         "-o",
@@ -1095,6 +1202,7 @@ private:
         }
         directory_ = buffer.data(); // mkdtemp: owner only (0700).
         socket_ = directory_ + "/d.sock";
+        control_ = directory_ + "/c"; // ssh adds ".<16 characters>" while it creates it.
         errorFile_ = directory_ + "/ssh.err";
         if (socket_.size() >= sizeof(sockaddr_un::sun_path)) {
             error = "the path of the local socket is too long (" + socket_ + "); set XDG_RUNTIME_DIR to something shorter";
@@ -1145,8 +1253,10 @@ private:
     mutable std::mutex
         mutex_; // pid_: the UI thread asks alive() while a worker reconnects.
     pid_t pid_ = -1;
+    std::vector<PortForward> forwards_;     // Guarded by mutex_ (reconnect runs on a worker).
+    std::vector<std::string> forwardNotes_; // Same.
     SshTunnelOptions options_;
-    std::string directory_, socket_, errorFile_, remote_, daemonPath_;
+    std::string directory_, socket_, control_, errorFile_, remote_, daemonPath_;
 };
 
 // When and how often to try again after the connection ended: attempt i waits

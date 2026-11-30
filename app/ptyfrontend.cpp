@@ -30,6 +30,7 @@
 #include "serverwindow.h"
 #include "settingswatch.h"
 #include "splitdecoration.h"
+#include "portforward.h"
 #include "sshtunnel.h"
 #include "tty/utf8.h"
 #include "terminalmodel.h"
@@ -1462,6 +1463,10 @@ int runPtyFrontend(const char *font,
              daemonCommandEntries(daemonOptions.enabled, remoteDaemon)) {
             extra.push_back(std::move(entry));
         }
+        for (auto &entry : portForwardEntries(
+                 tunnel != nullptr, tunnel ? tunnel->portForwards().size() : 0)) {
+            extra.push_back(std::move(entry));
+        }
         if (daemonOptions.enabled) {
             AttachState attach;
             attach.panesInTab = activeTabPanes().size();
@@ -1840,6 +1845,60 @@ int runPtyFrontend(const char *font,
             else {
                 notify("Already reconnecting to " + daemonOptions.host);
             }
+        }
+        else if (id == portaction::forward && colon == std::string::npos) {
+            wv.pushLayer(std::make_unique<ui::TextPrompt>(
+                "Forward port (PORT or LOCAL:REMOTE)", "", "port.forward:", false, 11));
+        }
+        else if (id == portaction::forward) {
+            const auto request = parsePortRequest(argument);
+            const bool connected =
+                reconnector && reconnector->state() == frontend::TunnelReconnector::State::Connected;
+            if (!tunnel) {
+                notify("Forward port is for --daemon-host");
+            }
+            else if (!request) {
+                notify("Not a port: give a number (1-65535) or LOCAL:REMOTE");
+            }
+            else if (!connected) {
+                notify("Not connected to " + daemonOptions.host + "; forward the port when it is back");
+            }
+            else {
+                // The same port here when it is free; else the next free one, unless one was asked for.
+                std::optional<int> local = request->local;
+                if (!localPortFree(request->local))
+                    local = request->localGiven ? std::nullopt : firstFreePort(request->local + 1);
+                std::string error;
+                const PortForward f{local.value_or(0), request->remote};
+                if (!local) {
+                    notify("Port " + std::to_string(request->local) + " is busy on this computer");
+                }
+                else if (!tunnel->addPortForward(f, error)) {
+                    notify("Cannot forward port " + std::to_string(f.remote) + ": " + error);
+                }
+                else {
+                    notify(describeForward(f, daemonOptions.host) +
+                           (f.local != request->local
+                                ? " (" + std::to_string(request->local) + " is busy here)"
+                                : std::string()));
+                }
+            }
+        }
+        else if (id == portaction::stop && colon == std::string::npos) {
+            if (tunnel) {
+                wv.pushLayer(std::make_unique<ui::PickList>(
+                    "Stop forwarding port",
+                    portForwardItems(tunnel->portForwards(), daemonOptions.host),
+                    "No ports are forwarded"));
+            }
+        }
+        else if (id == portaction::stop) {
+            std::string error;
+            const int local = parsePortRequest(argument).value_or(PortRequest{}).local;
+            if (tunnel && tunnel->removePortForward(local, error))
+                notify("localhost:" + std::to_string(local) + " is no longer forwarded");
+            else
+                notify("Cannot stop forwarding: " + error);
         }
         else if (id == daemonaction::stop || id == daemonaction::status) {
             std::string error;
@@ -3930,7 +3989,12 @@ int runPtyFrontend(const char *font,
                        "...");
                 break;
             case Event::Reconnected:
-                notify("Connected to " + host + " again");
+            {
+                std::string text = "Connected to " + host + " again";
+                for (const auto &note : tunnel->takeForwardNotes())
+                    text += "; " + note;
+                notify(text);
+            }
                 workspace.forEachPane([&](PaneId, NativePane &pane, bool) {
                     // A pane taken over by someone else stays as it is; only
                     // lost connections come back.

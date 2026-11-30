@@ -1,5 +1,6 @@
 #include "daemoncommands.h"
 #include "mls-unit-test/unittest.h"
+#include "portforward.h"
 #include "sessioncommands.h"
 
 using namespace frontend;
@@ -35,6 +36,44 @@ TEST_CASE("The palette offers the daemon actions only when a daemon is used") {
     EXPECT_EQ(offered[0].name, "Stop daemon");
     EXPECT_EQ(offered[1].name, "Quit and keep running");
     EXPECT_EQ(offered[2].name, "Daemon status");
+}
+
+TEST_CASE("Forward port: what the owner types") {
+    const auto same = parsePortRequest(" 8080 ");
+    EXPECT(same.has_value());
+    EXPECT_EQ(same->local, 8080);
+    EXPECT_EQ(same->remote, 8080);
+    EXPECT(!same->localGiven);
+    const auto both = parsePortRequest("9000:3000");
+    EXPECT(both.has_value());
+    EXPECT_EQ(both->local, 9000);
+    EXPECT_EQ(both->remote, 3000);
+    EXPECT(both->localGiven);
+    for (const char *bad : {"", "0", "65536", "80x", "-1", ":80", "80:", "1:2:3", "123456"})
+        EXPECT(!parsePortRequest(bad).has_value());
+}
+
+TEST_CASE("Forward port: the next free port, only on 127.0.0.1") {
+    const auto busy = [](int p) { return p != 8080 && p != 8081; };
+    EXPECT_EQ(firstFreePort(8080, busy).value_or(0), 8082);
+    EXPECT(!firstFreePort(8080, [](int) { return false; }).has_value());
+    EXPECT(!firstFreePort(65535, [](int p) { return p > 65535; }).has_value());
+    EXPECT_EQ(forwardSpec({9000, 3000}), std::string("127.0.0.1:9000:localhost:3000"));
+    EXPECT_EQ(describeForward({9000, 3000}, "box"),
+              std::string("http://localhost:9000 reaches port 3000 on box"));
+}
+
+TEST_CASE("Forward port is offered only for a remote daemon, Stop only with a forward") {
+    EXPECT(portForwardEntries(false, 3).empty());
+    const auto none = portForwardEntries(true, 0);
+    EXPECT_EQ(none.size(), std::size_t(1));
+    EXPECT_EQ(none[0].name, "Forward port...");
+    const auto some = portForwardEntries(true, 1);
+    EXPECT_EQ(some.size(), std::size_t(2));
+    EXPECT_EQ(some[1].id, std::string(portaction::stop));
+    const auto items = portForwardItems({{9000, 3000}}, "box");
+    EXPECT_EQ(items.size(), std::size_t(1));
+    EXPECT_EQ(items[0].action, std::string("port.forward.stop:9000"));
 }
 
 TEST_CASE("Reconnect is offered only for a remote daemon") {
