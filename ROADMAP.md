@@ -210,6 +210,13 @@ These describe much more functionality than matterm currently implements.
   shared-lockout regression is enabled; spoofing/malformed/config tests pass.
   nginx/container runtime isolation still needs deployment verification (see
   docs/SECURITY_REVIEW.md and docs/SERVER_CONFIG.md).
+- [ ] Kitty keyboard protocol (owner, 2026-11-30: later, if needed). Ctrl+Backspace sends ^H since
+  2026-11-30 so that programs tell it from Ctrl+W, but ^H is also Ctrl+H: only a keyboard protocol
+  separates all keys. At least flag 1 ("disambiguate", `CSI > 1 u` / `CSI < u`, query `CSI ? u`
+  answered `CSI ? flags u`), a flag stack per screen (main/alternate), reset when the program
+  ends or the screen is reset; keys then as `CSI code;mods u` (Ctrl+Backspace `CSI 127;5u`, Ctrl+W
+  `CSI 119;5u`, Ctrl+H `CSI 104;5u`). Or xterm's modifyOtherKeys level 2 (`CSI > 4;2 m`,
+  `CSI 27;mods;code ~`). Spec: https://sw.kovidgoyal.net/kitty/keyboard-protocol/
 - [ ] Inline images in the terminal (Sixel, iTerm2 `OSC 1337 File=`, and the Kitty
   graphics protocol are the existing choices). Needs image cells in the model, a
   memory/size policy and a security decision (decoding untrusted images,
