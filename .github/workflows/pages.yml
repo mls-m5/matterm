@@ -76,6 +76,8 @@ jobs:
             test -s "pages/$f" || { echo "missing pages/$f"; exit 1; }
           done
           grep -q 'matterm-static-demo' pages/index.html
+          # The demo never asks for a password: no login form on the page.
+          ! grep -q 'type="password"' pages/index.html
 
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

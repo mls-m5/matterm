@@ -80,7 +80,9 @@
   })();
 
   function start(demo) {
-    form.hidden = true;
+    if (form) {
+      form.hidden = true; // demo.html has none.
+    }
     terminalWindow.hidden = false;
     document.body.classList.add("started");
     fitCanvas();
