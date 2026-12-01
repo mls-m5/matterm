@@ -23,6 +23,9 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/un.h>
+#include <optional>
+#include <cstdio>
 
 using namespace frontend;
 using std::chrono::milliseconds;
@@ -265,6 +268,75 @@ std::string askPort(int port, const std::string &text) {
     ::close(s);
     return answer;
 }
+// A Unix socket server that answers like EchoServer: the compositor here that waypipe reaches.
+struct UnixEchoServer {
+    int listener = -1;
+    std::thread thread;
+    explicit UnixEchoServer(const std::string &path) {
+        listener = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        sockaddr_un a{};
+        a.sun_family = AF_UNIX;
+        std::snprintf(a.sun_path, sizeof a.sun_path, "%s", path.c_str());
+        ::bind(listener, reinterpret_cast<sockaddr *>(&a), sizeof a);
+        ::listen(listener, 8);
+        thread = std::thread([this] {
+            for (;;) {
+                const int c = ::accept(listener, nullptr, nullptr);
+                if (c < 0)
+                    return;
+                char buffer[256];
+                const auto got = ::read(c, buffer, sizeof buffer);
+                if (got > 0) {
+                    const std::string reply = ">" + std::string(buffer, std::size_t(got));
+                    [[maybe_unused]] const auto w = ::write(c, reply.data(), reply.size());
+                }
+                ::close(c);
+            }
+        });
+    }
+    ~UnixEchoServer() {
+        ::shutdown(listener, SHUT_RDWR);
+        thread.join();
+        ::close(listener);
+    }
+};
+
+std::string askUnix(const std::string &path, const std::string &text) {
+    const int s = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_un a{};
+    a.sun_family = AF_UNIX;
+    std::snprintf(a.sun_path, sizeof a.sun_path, "%s", path.c_str());
+    std::string answer;
+    if (::connect(s, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0 &&
+        ::write(s, text.data(), text.size()) == ssize_t(text.size())) {
+        char buffer[256];
+        ssize_t got;
+        while ((got = ::read(s, buffer, sizeof buffer)) > 0)
+            answer.append(buffer, std::size_t(got));
+    }
+    ::close(s);
+    return answer;
+}
+
+// Sets an environment variable for one test and puts the old value back.
+struct ScopedEnv {
+    std::string name;
+    std::optional<std::string> old;
+    ScopedEnv(const char *n, const std::optional<std::string> &value) : name(n) {
+        if (const char *v = std::getenv(n))
+            old = v;
+        if (value)
+            ::setenv(n, value->c_str(), 1);
+        else
+            ::unsetenv(n);
+    }
+    ~ScopedEnv() {
+        if (old)
+            ::setenv(name.c_str(), old->c_str(), 1);
+        else
+            ::unsetenv(name.c_str());
+    }
+};
 } // namespace
 
 TEST_SUIT_BEGIN(SshTunnel)
@@ -478,6 +550,129 @@ TEST_CASE("Forward port: one that cannot be made again after a reconnect is drop
     EXPECT(tunnel->portForwards().empty());
     EXPECT(tunnel->takeForwardNotes().empty());
     ::close(squatter);
+    tunnel.reset();
+    stopRemote(fake.dir.path + "/remote.sock");
+}
+
+TEST_CASE("Graphics X11: a session with -X says its display, kept over a reconnect, closed again") {
+    Fake fake;
+    ScopedEnv display("DISPLAY", ":0");
+    std::string error;
+    auto tunnel = SshTunnel::open(fake.options(), error);
+    EXPECT(tunnel != nullptr);
+    GraphicsDisplay shown;
+    EXPECT(tunnel->startGraphics(GraphicsKind::X11, shown, error));
+    EXPECT_EQ(shown.value, std::string("localhost:10.0"));
+    EXPECT_EQ(exportLine(tunnel->graphics()), std::string("export DISPLAY=localhost:10.0"));
+    const auto calls = fileText(fake.log);
+    EXPECT(calls.find("\"ForwardX11=yes\"") != std::string::npos); // The master has it.
+    EXPECT(calls.find("\"-X\"") != std::string::npos);
+
+    EXPECT_EQ(::kill(tunnel->processId(), SIGTERM), 0);
+    EXPECT(until([&] { return !tunnel->alive(); }, 5000));
+    EXPECT(tunnel->reconnect(error));
+    EXPECT(tunnel->takeForwardNotes().empty());
+    EXPECT_EQ(tunnel->graphics().size(), std::size_t(1));
+
+    tunnel->stopGraphics(GraphicsKind::X11);
+    EXPECT(tunnel->graphics().empty());
+    tunnel.reset();
+    stopRemote(fake.dir.path + "/remote.sock");
+}
+
+TEST_CASE("Graphics X11: refused there, or no display here, is said") {
+    Fake fake;
+    std::string error;
+    auto tunnel = SshTunnel::open(fake.options(), error);
+    EXPECT(tunnel != nullptr);
+    GraphicsDisplay shown;
+    {
+        ScopedEnv display("DISPLAY", std::nullopt);
+        EXPECT(!tunnel->startGraphics(GraphicsKind::X11, shown, error));
+        EXPECT(error.find("no X display here") != std::string::npos);
+    }
+    ScopedEnv display("DISPLAY", ":0");
+    ::setenv("FAKE_SSH_NOX11", "1", 1);
+    EXPECT(!tunnel->startGraphics(GraphicsKind::X11, shown, error));
+    ::unsetenv("FAKE_SSH_NOX11");
+    EXPECT(error.find("X11Forwarding") != std::string::npos);
+    EXPECT(error.find("X11 forwarding request failed") != std::string::npos);
+    EXPECT(tunnel->graphics().empty());
+    tunnel.reset();
+    stopRemote(fake.dir.path + "/remote.sock");
+}
+
+TEST_CASE("Graphics Wayland: waypipe here and there, a program there reaches the compositor here") {
+    Fake fake;
+    const std::string run = fake.dir.path + "/run";
+    const std::string bin = fake.dir.path + "/bin";
+    std::filesystem::create_directories(run);
+    std::filesystem::create_directories(bin);
+    std::filesystem::create_symlink(FAKE_WAYPIPE, bin + "/waypipe");
+    ScopedEnv runtime("XDG_RUNTIME_DIR", run);
+    ScopedEnv path("PATH", bin + ":" + std::getenv("PATH"));
+    UnixEchoServer compositor(fake.dir.path + "/compositor.sock");
+    ScopedEnv wayland("WAYLAND_DISPLAY", fake.dir.path + "/compositor.sock");
+    std::string error;
+    auto options = fake.options();
+    options.waypipe = FAKE_WAYPIPE;
+    auto tunnel = SshTunnel::open(options, error);
+    EXPECT(tunnel != nullptr);
+    GraphicsDisplay shown;
+    EXPECT(tunnel->startGraphics(GraphicsKind::Wayland, shown, error));
+    EXPECT(shown.value.rfind(run + "/wayland-fake-", 0) == 0); // A path, whatever the terminal's runtime folder.
+    EXPECT_EQ(askUnix(shown.value, "surface"), std::string(">surface"));
+    EXPECT_EQ(exportLine(tunnel->graphics()), "export WAYLAND_DISPLAY=" + shown.value);
+
+    // A reconnect opens it again (a new display: the programs on the old one ended with it).
+    EXPECT_EQ(::kill(tunnel->processId(), SIGTERM), 0);
+    EXPECT(until([&] { return !tunnel->alive(); }, 5000));
+    EXPECT(tunnel->reconnect(error));
+    EXPECT(tunnel->takeForwardNotes().empty());
+    const auto again = tunnel->graphics();
+    EXPECT_EQ(again.size(), std::size_t(1));
+    EXPECT(!again.empty() && askUnix(again[0].value, "again") == ">again");
+
+    tunnel->stopGraphics(GraphicsKind::Wayland);
+    EXPECT(tunnel->graphics().empty());
+    EXPECT(!again.empty() && until([&] { return !std::filesystem::exists(again[0].value); }, 5000));
+    tunnel.reset();
+    stopRemote(fake.dir.path + "/remote.sock");
+}
+
+TEST_CASE("Graphics Wayland: waypipe missing here or there is said") {
+    Fake fake;
+    ScopedEnv wayland("WAYLAND_DISPLAY", "wayland-0");
+    std::string error;
+    auto options = fake.options();
+    options.waypipe = fake.dir.path + "/no-waypipe";
+    auto tunnel = SshTunnel::open(options, error);
+    EXPECT(tunnel != nullptr);
+    GraphicsDisplay shown;
+    EXPECT(!tunnel->startGraphics(GraphicsKind::Wayland, shown, error));
+    EXPECT(error.find("waypipe is not installed here") != std::string::npos);
+    tunnel.reset();
+
+    // Here, but not on the other computer's PATH: a PATH with nothing but python3, sh and cat, so
+    // that a waypipe installed on this computer is not found either.
+    options.waypipe = FAKE_WAYPIPE;
+    const std::string bin = fake.dir.path + "/bin";
+    std::filesystem::create_directories(bin);
+    for (const char *program : {"python3", "sh", "cat"}) {
+        for (const char *dir : {"/usr/local/bin", "/usr/bin", "/bin"}) {
+            const auto file = std::string(dir) + "/" + program;
+            if (std::filesystem::exists(file)) {
+                std::filesystem::create_symlink(file, bin + "/" + program);
+                break;
+            }
+        }
+    }
+    ScopedEnv path("PATH", bin);
+    tunnel = SshTunnel::open(options, error);
+    EXPECT(tunnel != nullptr);
+    EXPECT(!tunnel->startGraphics(GraphicsKind::Wayland, shown, error));
+    EXPECT_EQ(error, std::string("waypipe is not installed on user@far-away"));
+    EXPECT(tunnel->graphics().empty());
     tunnel.reset();
     stopRemote(fake.dir.path + "/remote.sock");
 }

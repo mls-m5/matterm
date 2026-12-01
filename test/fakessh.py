@@ -10,6 +10,10 @@
                                                 that takes "forward SPEC"/"cancel SPEC" (SPEC 127.0.0.1:L:localhost:R)
                                                 and relays TCP 127.0.0.1:L to localhost:R here
   fakessh.py -S CONTROL -O forward|cancel -L SPEC -- HOST   asks the master, as `ssh -O` does
+                                                (-R REMOTE:LOCAL: Unix sockets, REMOTE relayed to LOCAL)
+  fakessh.py -S CONTROL [-X] -- HOST COMMAND     a session through the master: the command form, ended when
+                                                the master ends; -X sets DISPLAY=localhost:10.0 (unless
+                                                $FAKE_SSH_NOX11, which says what ssh says when sshd refuses)
 Every call appends its arguments (one line, JSON) to $FAKE_SSH_LOG. $FAKE_SSH_FAIL makes the command form
 fail with that message; $FAKE_SSH_NOFORWARD makes the forward form exit at once with that message;
 $FAKE_SSH_DELAY (seconds) makes the command form wait before it does anything (a slow link).
@@ -25,6 +29,7 @@ if log:
         f.write(json.dumps(args) + "\n")
 
 forward = None
+forward_flag = None
 control = None
 operation = None
 i = 0
@@ -36,9 +41,10 @@ while i < len(args):
         host = args[i + 1]
         command = args[i + 2:]
         break
-    if a in ("-o", "-L", "-p", "-i", "-l", "-F", "-S", "-O"):
-        if a == "-L":
+    if a in ("-o", "-L", "-R", "-p", "-i", "-l", "-F", "-S", "-O"):
+        if a in ("-L", "-R"):
             forward = args[i + 1]
+            forward_flag = a
         elif a == "-S":
             control = args[i + 1]
         elif a == "-O":
@@ -54,12 +60,43 @@ if operation is not None:
     except OSError as e:
         sys.stderr.write("Control socket connect(%s): %s\n" % (control, e.strerror))
         sys.exit(255)
-    c.sendall(("%s %s\n" % (operation, forward)).encode())
+    c.sendall(("%s %s %s\n" % (operation, forward_flag, forward)).encode())
     answer = c.makefile().readline().strip()
     if answer != "ok":
         sys.stderr.write(answer + "\n")
         sys.exit(255)
     sys.exit(0)
+
+if forward is None and control is not None and "-M" not in args:
+    # A session through the master: it lives as long as the master does.
+    import subprocess
+    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        c.connect(control)
+    except OSError as e:
+        sys.stderr.write("Control socket connect(%s): %s\n" % (control, e.strerror))
+        sys.exit(255)
+    c.sendall(b"session\n")
+    if c.makefile().readline().strip() != "ok":
+        sys.exit(255)
+    env = dict(os.environ)
+    if os.environ.get("FAKE_SSH_HOME"):
+        env["HOME"] = os.environ["FAKE_SSH_HOME"]
+    env.pop("DISPLAY", None)
+    if "-X" in args:
+        if os.environ.get("FAKE_SSH_NOX11"):
+            sys.stderr.write("X11 forwarding request failed on channel 0\n")
+        else:
+            env["DISPLAY"] = "localhost:10.0"
+    p = subprocess.Popen(["/bin/sh", "-c", " ".join(command)], env=env)
+    signal.signal(signal.SIGTERM, lambda *_: (p.kill(), os._exit(255)))
+    while True:
+        r, _, _ = select.select([c], [], [], 0.05)
+        if r and not c.recv(16):
+            p.kill()
+            sys.exit(255)
+        if p.poll() is not None:
+            sys.exit(p.returncode)
 
 if forward is None:
     if "--ensure" in command and os.environ.get("FAKE_SSH_DELAY_ENSURE"):
@@ -139,16 +176,49 @@ def tcp_forward(spec):
     threading.Thread(target=serve, daemon=True).start()
     return "ok"
 
+def unix_forward(spec):
+    remote_path, local_path = spec.split(":", 1)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.bind(remote_path)
+    except OSError as e:
+        s.close()
+        return "remote forwarding failed: %s" % e.strerror
+    s.listen(16)
+    listeners[spec] = s
+    def serve():
+        while True:
+            try:
+                c, _ = s.accept()
+            except OSError:
+                return
+            r = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                r.connect(local_path)
+            except OSError:
+                c.close(); continue
+            threading.Thread(target=relay, args=(c, r), daemon=True).start()
+    threading.Thread(target=serve, daemon=True).start()
+    return "ok"
+
+sessions = []
+
 def mux(m):
     while True:
         c, _ = m.accept()
         line = c.makefile().readline().split()
-        if len(line) == 2 and line[0] == "forward":
-            answer = tcp_forward(line[1])
-        elif len(line) == 2 and line[0] == "cancel" and line[1] in listeners:
-            l = listeners.pop(line[1])
+        if line == ["session"]:
+            sessions.append(c)  # Open until the master ends.
+            c.sendall(b"ok\n")
+            continue
+        if len(line) == 3 and line[0] == "forward":
+            answer = tcp_forward(line[2]) if line[1] == "-L" else unix_forward(line[2])
+        elif len(line) == 3 and line[0] == "cancel" and line[2] in listeners:
+            l = listeners.pop(line[2])
             l.shutdown(socket.SHUT_RDWR)  # Wakes the accept() of serve(), so the port is free at once.
             l.close()
+            if line[1] == "-R":
+                os.unlink(line[2].split(":", 1)[0])
             answer = "ok"
         else:
             answer = "mux_client_forward: forwarding request failed"

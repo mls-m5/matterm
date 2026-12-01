@@ -30,6 +30,7 @@
 #include "serverwindow.h"
 #include "settingswatch.h"
 #include "splitdecoration.h"
+#include "graphicsforward.h"
 #include "portforward.h"
 #include "sshtunnel.h"
 #include "tty/utf8.h"
@@ -1467,6 +1468,15 @@ int runPtyFrontend(const char *font,
                  tunnel != nullptr, tunnel ? tunnel->portForwards().size() : 0)) {
             extra.push_back(std::move(entry));
         }
+        {
+            bool x11On = false, waylandOn = false;
+            if (tunnel) {
+                for (const auto &d : tunnel->graphics())
+                    (d.kind == GraphicsKind::X11 ? x11On : waylandOn) = true;
+            }
+            for (auto &entry : graphicsEntries(tunnel != nullptr, x11On, waylandOn))
+                extra.push_back(std::move(entry));
+        }
         if (daemonOptions.enabled) {
             AttachState attach;
             attach.panesInTab = activeTabPanes().size();
@@ -1600,6 +1610,19 @@ int runPtyFrontend(const char *font,
         pendingReplacements.push_back(std::move(pending));
         notify("attaching terminal... Esc cancels; the current terminal stays "
                "until attached");
+        return true;
+    };
+    // Graphics (graphicsforward.h): the displays' export line typed on the prompt of the focused
+    // terminal there, without Enter. False when there is no such terminal.
+    std::vector<GraphicsDisplay> graphicsOffered; // What was last put on a prompt.
+    const auto offerDisplay = [&]() -> bool {
+        const auto open = tunnel ? tunnel->graphics() : std::vector<GraphicsDisplay>{};
+        const auto line = exportLine(open);
+        NativePane *focused = workspace.focusedPane();
+        if (line.empty() || !focused || !focused->inDaemon())
+            return false;
+        send(*focused, line);
+        graphicsOffered = open;
         return true;
     };
     const auto handleAction = [&](const std::string &action) {
@@ -1899,6 +1922,39 @@ int runPtyFrontend(const char *font,
                 notify("localhost:" + std::to_string(local) + " is no longer forwarded");
             else
                 notify("Cannot stop forwarding: " + error);
+        }
+        else if (id == graphicsaction::x11 || id == graphicsaction::wayland) {
+            const auto kind = id == graphicsaction::x11 ? GraphicsKind::X11 : GraphicsKind::Wayland;
+            const bool connected =
+                reconnector && reconnector->state() == frontend::TunnelReconnector::State::Connected;
+            GraphicsDisplay shown;
+            std::string error;
+            if (!tunnel) {
+                notify("Graphics are for --daemon-host");
+            }
+            else if (!connected) {
+                notify("Not connected to " + daemonOptions.host);
+            }
+            else if (!tunnel->startGraphics(kind, shown, error)) {
+                notify(std::string("Cannot open ") + graphicsName(kind) + " graphics: " + error);
+            }
+            else {
+                const std::string what = std::string(graphicsName(kind)) + " display open on " +
+                                         daemonOptions.host + ": " + shown.variable() + "=" + shown.value;
+                notify(offerDisplay() ? what + " (on the prompt: Enter sets it in this terminal)"
+                                      : what + " (Graphics: put the display on the prompt)");
+            }
+        }
+        else if (id == graphicsaction::x11Stop || id == graphicsaction::waylandStop) {
+            const auto kind = id == graphicsaction::x11Stop ? GraphicsKind::X11 : GraphicsKind::Wayland;
+            if (tunnel) {
+                tunnel->stopGraphics(kind);
+                notify(std::string(graphicsName(kind)) + " display closed; its programs there end");
+            }
+        }
+        else if (id == graphicsaction::prompt) {
+            if (!offerDisplay())
+                notify("Focus a terminal of " + daemonOptions.host + " first");
         }
         else if (id == daemonaction::stop || id == daemonaction::status) {
             std::string error;
@@ -3993,6 +4049,10 @@ int runPtyFrontend(const char *font,
                 std::string text = "Connected to " + host + " again";
                 for (const auto &note : tunnel->takeForwardNotes())
                     text += "; " + note;
+                // A reconnect opens the displays again, under new names: the programs on the old
+                // ones ended with the connection.
+                if (const auto open = tunnel->graphics(); !open.empty() && open != graphicsOffered)
+                    text += "; the display changed (Graphics: put the display on the prompt)";
                 notify(text);
             }
                 workspace.forEachPane([&](PaneId, NativePane &pane, bool) {

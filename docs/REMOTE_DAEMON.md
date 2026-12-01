@@ -202,6 +202,34 @@ ones and closes the chosen one.
   closed; a port taken during a reconnect), `test/daemoncommands_test.cpp` (what is typed, free ports,
   the entries). `test/fakessh.py` plays the master and `ssh -O`.
 
+### Graphics: X11 and Wayland (2026-12-01)
+
+Graphical programs started in a terminal of the other computer can be shown here. The terminals are the
+daemon's children, not ssh's, so ssh cannot give them a display by itself: the window's ssh opens a
+session (through the master, no new login) that holds a display open there and says its name, and the
+palette types `export DISPLAY=...` (or `WAYLAND_DISPLAY=...`) on the prompt of the terminal in focus,
+without Enter. Other terminals get it with "Graphics: put the display on the prompt".
+
+* "Graphics: X11 (ssh -X)": a session with X11 forwarding, `DISPLAY=localhost:10.0` there. Shown by the
+  X server here, or on a Wayland desktop by XWayland. Needs `xauth` and `X11Forwarding yes` (sshd_config)
+  there, and `DISPLAY` here. The master runs with `ForwardX11=yes` (ssh's master must have it for its
+  sessions to get it; nothing is forwarded until a session asks) and `ForwardX11Trusted=yes`: untrusted
+  X11 breaks many programs and its cookie expires after 20 minutes. Trusted means a program there can
+  read what other X11 programs of this desktop show and get, not native Wayland ones.
+* "Graphics: Wayland (waypipe)": `waypipe --socket LOCAL client` here, `LOCAL` forwarded to a socket
+  beside the daemon's socket there (`ssh -O forward -R`), `waypipe --socket REMOTE server` there holding a
+  display open: `WAYLAND_DISPLAY=<path>` there (a path, so it works whatever `XDG_RUNTIME_DIR` the
+  terminal has). Needs waypipe on both computers (versions that talk to each other) and
+  `WAYLAND_DISPLAY` here. Faster than X11 for heavy programs; Qt programs may need
+  `QT_QPA_PLATFORM=wayland`.
+* Both can be open at once. "Graphics: stop ..." closes one; the programs on it end.
+* A reconnect opens the displays again, under new names (the programs on the old ones ended with the
+  connection); the window says so, and one that cannot be opened again is closed and said.
+* Tests: `test/sshtunnel_test.cpp` with `test/fakessh.py` (sessions through the master, -X, -R) and
+  `test/fakewaypipe.py` (relays like waypipe): the display is said, a connection to the Wayland display
+  there reaches a compositor here, both are opened again after a reconnect, refusals and missing waypipe
+  are said. Real X11 and waypipe have not been run here (no ssh, no display in the sandbox).
+
 ### Not covered by the prototype
 
 * Opening the tunnel the first time blocks start-up (up to 20 s, one line on stderr); a reconnect does

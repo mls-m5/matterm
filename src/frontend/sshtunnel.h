@@ -23,6 +23,7 @@
 // Blocking calls, for startup; the tunnel object lives as long as the window does.
 #include "daemonclient.h"
 #include "daemoninstall.h"
+#include "graphicsforward.h"
 #include "portforward.h"
 #include "sha256.h"
 #include "sshphase.h"
@@ -38,6 +39,7 @@
 #include <fcntl.h>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -80,6 +82,7 @@ struct SshTunnelOptions {
         timing; // Optional static phase IDs only; no SSH/auth/output data.
     std::string
         localDaemon; // The file to copy; empty: the daemon beside this program.
+    std::string waypipe = "waypipe"; // The waypipe program here (Graphics: Wayland).
     std::string localAttach; // matmux to copy with it; empty: the one
                              // beside the daemon file.
     std::string installDirectory;        // On the other computer, absolute; empty: $HOME/.local/share/matterm/bin.
@@ -411,7 +414,45 @@ public:
         if (!startForward(deadline, cancel, error))
             return false;
         restoreForwards();
+        restoreGraphics();
         return true;
+    }
+
+    // Opens a display of `kind` on the other computer (graphicsforward.h), through the running
+    // ssh (no new login). Kept over reconnects (its value may change then). Blocks up to 15 s.
+    bool startGraphics(GraphicsKind kind, GraphicsDisplay &display, std::string &error) {
+        if (!alive()) {
+            error = "not connected to " + options_.host;
+            return false;
+        }
+        stopGraphics(kind);
+        auto &slot = graphicsSlot(kind);
+        const bool ok = kind == GraphicsKind::X11 ? startX11(slot, error) : startWayland(slot, error);
+        if (!ok) {
+            stopSlot(slot);
+            return false;
+        }
+        display = slot.display;
+        std::lock_guard lock(mutex_);
+        slot.on = true;
+        return true;
+    }
+    void stopGraphics(GraphicsKind kind) {
+        auto &slot = graphicsSlot(kind);
+        {
+            std::lock_guard lock(mutex_);
+            slot.on = false;
+        }
+        stopSlot(slot);
+    }
+    // The displays that are open now.
+    std::vector<GraphicsDisplay> graphics() const {
+        std::lock_guard lock(mutex_);
+        std::vector<GraphicsDisplay> out;
+        for (const auto *slot : {&x11_, &wayland_})
+            if (slot->on)
+                out.push_back(slot->display);
+        return out;
     }
 
     // Makes port `f.remote` on the other computer reachable at 127.0.0.1:`f.local` here, through
@@ -458,6 +499,8 @@ public:
     }
 
     ~SshTunnel() {
+        stopSlot(x11_);
+        stopSlot(wayland_);
         stopProcess();
         if (!socket_.empty()) {
             ::unlink(socket_.c_str());
@@ -537,9 +580,74 @@ private:
             error = "not connected to " + options_.host;
             return false;
         }
+        return muxCall({"-O", what, "-L", forwardSpec(f)}, error);
+    }
+
+    // A process of ours with its input and output: an ssh session through the master, or waypipe.
+    struct Session {
+        pid_t pid = -1;
+        int in = -1, out = -1; // Our ends: its input (closed: it ends), its output.
+    };
+    struct GraphicsSlot {
+        bool on = false; // Guarded by mutex_.
+        GraphicsDisplay display;
+        Session session;      // The ssh session that holds the display open there.
+        pid_t waypipe = -1;   // waypipe client here (Wayland).
+        std::string local, remote; // The forwarded socket here and there (Wayland).
+    };
+    GraphicsSlot &graphicsSlot(GraphicsKind kind) {
+        return kind == GraphicsKind::X11 ? x11_ : wayland_;
+    }
+
+    static void endProcess(pid_t pid, int graceMs) {
+        if (pid <= 0)
+            return;
+        int status = 0;
+        for (int waited = 0; waited < graceMs && ::waitpid(pid, &status, WNOHANG) == 0; waited += 20)
+            ::usleep(20000);
+        if (::waitpid(pid, &status, WNOHANG) == 0) {
+            ::kill(pid, SIGTERM);
+            for (int i = 0; i < 50 && ::waitpid(pid, &status, WNOHANG) == 0; ++i)
+                ::usleep(20000);
+            if (::waitpid(pid, &status, WNOHANG) == 0) {
+                ::kill(pid, SIGKILL);
+                ::waitpid(pid, &status, 0);
+            }
+        }
+    }
+    static void endSession(Session &s) {
+        if (s.in >= 0)
+            ::close(s.in); // The end of its input ends `cat` there, and with it the session.
+        s.in = -1;
+        endProcess(s.pid, 1000);
+        s.pid = -1;
+        if (s.out >= 0)
+            ::close(s.out);
+        s.out = -1;
+    }
+    void stopSlot(GraphicsSlot &slot) {
+        endSession(slot.session);
+        if (!slot.remote.empty() && alive()) {
+            std::string ignored;
+            muxCall({"-O", "cancel", "-R", slot.remote + ":" + slot.local}, ignored);
+        }
+        slot.remote.clear();
+        if (slot.waypipe > 0) {
+            ::kill(slot.waypipe, SIGTERM);
+            endProcess(slot.waypipe, 0);
+        }
+        slot.waypipe = -1;
+        if (!slot.local.empty())
+            ::unlink(slot.local.c_str());
+        slot.local.clear();
+    }
+
+    // `ssh -S CONTROL ARGS -- host` and waits for it.
+    bool muxCall(std::vector<std::string> extra, std::string &error) {
         std::vector<std::string> arguments = baseArguments(options_);
-        arguments.insert(arguments.end(),
-                         {"-S", control_, "-O", what, "-L", forwardSpec(f), "--", options_.host});
+        arguments.insert(arguments.end(), {"-S", control_});
+        arguments.insert(arguments.end(), extra.begin(), extra.end());
+        arguments.insert(arguments.end(), {"--", options_.host});
         std::string output;
         if (!runCapture(options_.ssh, arguments,
                         std::chrono::steady_clock::now() + std::chrono::milliseconds(5000),
@@ -548,6 +656,238 @@ private:
             return false;
         }
         return true;
+    }
+
+    // Starts `program arguments` with a pipe for its input and one for its output, stderr to
+    // `errorFile`.
+    static bool spawnSession(const std::string &program, std::vector<std::string> arguments,
+                             const std::string &errorFile, Session &s, std::string &error) {
+        int in[2], out[2];
+        if (::pipe2(in, O_CLOEXEC) != 0) {
+            error = "pipe failed";
+            return false;
+        }
+        if (::pipe2(out, O_CLOEXEC) != 0) {
+            ::close(in[0]);
+            ::close(in[1]);
+            error = "pipe failed";
+            return false;
+        }
+        arguments.insert(arguments.begin(), program);
+        posix_spawn_file_actions_t actions;
+        posix_spawn_file_actions_init(&actions);
+        posix_spawn_file_actions_adddup2(&actions, in[0], 0);
+        posix_spawn_file_actions_adddup2(&actions, out[1], 1);
+        posix_spawn_file_actions_addopen(&actions, 2, errorFile.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        auto argv = pointers(arguments);
+        pid_t pid = -1;
+        const int rc = ::posix_spawnp(&pid, program.c_str(), &actions, nullptr, argv.data(), environ);
+        posix_spawn_file_actions_destroy(&actions);
+        ::close(in[0]);
+        ::close(out[1]);
+        if (rc != 0) {
+            ::close(in[1]);
+            ::close(out[0]);
+            error = "cannot start " + program + ": " + std::strerror(rc);
+            return false;
+        }
+        s.pid = pid;
+        s.in = in[1];
+        s.out = out[0];
+        return true;
+    }
+
+    // Reads the session's output until every key in `keys` was said (or `stop` was), up to the
+    // deadline.
+    static bool readAnswer(Session &s, const std::vector<std::string> &keys, const char *stop,
+                           std::map<std::string, std::string> &answer, std::string &error) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+        std::string text;
+        for (;;) {
+            answer = parseSessionAnswer(text);
+            if (stop && answer.count(stop))
+                return true;
+            bool all = true;
+            for (const auto &k : keys)
+                all = all && answer.count(k);
+            if (all)
+                return true;
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now());
+            if (left.count() <= 0) {
+                error = "no answer in time";
+                return false;
+            }
+            pollfd p{s.out, POLLIN, 0};
+            const int n = ::poll(&p, 1, int(left.count()));
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0)
+                continue;
+            char buffer[1024];
+            const auto got = ::read(s.out, buffer, sizeof buffer);
+            if (got <= 0) {
+                error = "the session ended";
+                return false;
+            }
+            text.append(buffer, std::size_t(got));
+        }
+    }
+
+    std::string fileDiagnostics(const std::string &path) const {
+        std::string text;
+        if (const int fd = ::open(path.c_str(), O_RDONLY); fd >= 0) {
+            char buffer[1024];
+            const auto n = ::read(fd, buffer, sizeof buffer - 1);
+            ::close(fd);
+            if (n > 0)
+                text.assign(buffer, std::size_t(n));
+        }
+        while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
+            text.pop_back();
+        for (auto &c : text)
+            if (c == '\n' || c == '\r')
+                c = ' ';
+        return text.empty() ? std::string() : " (" + text + ")";
+    }
+
+    // X11: a session with X11 forwarding through the master (-X; the master was started with
+    // ForwardX11, which ssh's master needs for its sessions to get it).
+    bool startX11(GraphicsSlot &slot, std::string &error) {
+        const char *here = std::getenv("DISPLAY");
+        if (!here || !*here) {
+            error = "there is no X display here (DISPLAY is not set; on Wayland it comes with XWayland)";
+            return false;
+        }
+        const std::string errors = directory_ + "/x11.err";
+        std::vector<std::string> arguments = baseArguments(options_);
+        arguments.insert(arguments.end(), {"-S", control_, "-X", "-T", "--", options_.host,
+                                           "sh -c '" + x11SessionCommand() + "'"});
+        if (!spawnSession(options_.ssh, arguments, errors, slot.session, error))
+            return false;
+        std::map<std::string, std::string> answer;
+        if (!readAnswer(slot.session, {"DISPLAY"}, nullptr, answer, error)) {
+            error = "ssh " + options_.host + ": " + error + fileDiagnostics(errors);
+            return false;
+        }
+        const auto value = answer["DISPLAY"];
+        if (value.empty()) {
+            error = options_.host + " did not open an X11 display (it needs xauth and X11Forwarding yes "
+                    "in sshd_config)" + fileDiagnostics(errors);
+            return false;
+        }
+        slot.display = {GraphicsKind::X11, value};
+        return true;
+    }
+
+    // Wayland: waypipe client here on a socket in our directory, that socket forwarded to one
+    // beside the daemon's socket there, waypipe server there on it.
+    bool startWayland(GraphicsSlot &slot, std::string &error) {
+        const char *here = std::getenv("WAYLAND_DISPLAY");
+        if (!here || !*here) {
+            error = "there is no Wayland display here (WAYLAND_DISPLAY is not set)";
+            return false;
+        }
+        const auto slash = remote_.rfind('/');
+        if (slash == std::string::npos || slash == 0) {
+            error = "no folder for the display socket on " + options_.host;
+            return false;
+        }
+        std::string tag;
+        {
+            std::ifstream random("/dev/urandom", std::ios::binary);
+            unsigned char bytes[6] = {};
+            random.read(reinterpret_cast<char *>(bytes), sizeof bytes);
+            static const char hex[] = "0123456789abcdef";
+            for (const unsigned char b : bytes) {
+                tag += hex[b >> 4];
+                tag += hex[b & 15];
+            }
+        }
+        slot.local = directory_ + "/w.sock";
+        slot.remote = remote_.substr(0, slash) + "/waypipe-" + tag + ".sock";
+        ::unlink(slot.local.c_str());
+        const std::string clientErrors = directory_ + "/waypipe.err";
+        Session client;
+        if (!spawnSession(options_.waypipe, {"--socket", slot.local, "client"}, clientErrors, client, error)) {
+            error = "waypipe is not installed here (" + error + ")";
+            slot.remote.clear();
+            return false;
+        }
+        ::close(client.in);
+        ::close(client.out);
+        slot.waypipe = client.pid;
+        // Ready when its socket is there.
+        for (int i = 0;; ++i) {
+            struct stat st {};
+            if (::stat(slot.local.c_str(), &st) == 0 && S_ISSOCK(st.st_mode))
+                break;
+            int status = 0;
+            if (::waitpid(slot.waypipe, &status, WNOHANG) == slot.waypipe) {
+                slot.waypipe = -1;
+                error = "waypipe here ended at once" + fileDiagnostics(clientErrors);
+                slot.remote.clear();
+                return false;
+            }
+            if (i >= 250) {
+                error = "waypipe here did not make its socket";
+                slot.remote.clear();
+                return false;
+            }
+            ::usleep(20000);
+        }
+        if (!muxCall({"-O", "forward", "-R", slot.remote + ":" + slot.local}, error)) {
+            slot.remote.clear();
+            return false;
+        }
+        const std::string errors = directory_ + "/wayland.err";
+        std::vector<std::string> arguments = baseArguments(options_);
+        arguments.insert(arguments.end(), {"-S", control_, "-T", "--", options_.host,
+                                           "sh -c '" + waylandSessionCommand(slot.remote) + "'"});
+        if (!spawnSession(options_.ssh, arguments, errors, slot.session, error))
+            return false;
+        std::map<std::string, std::string> answer;
+        if (!readAnswer(slot.session, {"WAYLAND", "RUNTIME"}, "NOWAYPIPE", answer, error)) {
+            error = "ssh " + options_.host + ": " + error + fileDiagnostics(errors);
+            return false;
+        }
+        if (answer.count("NOWAYPIPE")) {
+            error = "waypipe is not installed on " + options_.host;
+            return false;
+        }
+        const auto value = waylandDisplayPath(answer["WAYLAND"], answer["RUNTIME"]);
+        if (value.empty()) {
+            error = "waypipe on " + options_.host + " did not open a display" + fileDiagnostics(errors);
+            return false;
+        }
+        slot.display = {GraphicsKind::Wayland, value};
+        return true;
+    }
+
+    // After a reconnect the sessions are gone with the old master: opened again; one that cannot
+    // be is closed and said.
+    void restoreGraphics() {
+        for (auto *slot : {&x11_, &wayland_}) {
+            bool on;
+            {
+                std::lock_guard lock(mutex_);
+                on = slot->on;
+                slot->on = false;
+            }
+            const auto kind = slot->display.kind;
+            stopSlot(*slot);
+            if (!on)
+                continue;
+            std::string why;
+            const bool ok = kind == GraphicsKind::X11 ? startX11(*slot, why) : startWayland(*slot, why);
+            std::lock_guard lock(mutex_);
+            if (ok) {
+                slot->on = true;
+            }
+            else {
+                forwardNotes_.push_back(std::string(graphicsName(kind)) + " graphics are closed (" + why + ")");
+            }
+        }
     }
 
     // After a reconnect the new master has none of the forwards: made again; those that fail are
@@ -589,6 +929,13 @@ private:
                         control_,
                         "-o",
                         "ControlPersist=no",
+                        // Its sessions get X11 only when the master has it (Graphics: X11). Trusted:
+                        // untrusted X11 breaks many programs and its cookie expires after 20 min.
+                        // Nothing is forwarded until a session asks.
+                        "-o",
+                        "ForwardX11=yes",
+                        "-o",
+                        "ForwardX11Trusted=yes",
                         "-o",
                         "ExitOnForwardFailure=yes",
                         "-o",
@@ -1255,6 +1602,7 @@ private:
     pid_t pid_ = -1;
     std::vector<PortForward> forwards_;     // Guarded by mutex_ (reconnect runs on a worker).
     std::vector<std::string> forwardNotes_; // Same.
+    GraphicsSlot x11_, wayland_{false, {GraphicsKind::Wayland, {}}, {}, -1, {}, {}};
     SshTunnelOptions options_;
     std::string directory_, socket_, control_, errorFile_, remote_, daemonPath_;
 };

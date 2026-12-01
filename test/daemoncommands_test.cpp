@@ -1,5 +1,6 @@
 #include "daemoncommands.h"
 #include "mls-unit-test/unittest.h"
+#include "graphicsforward.h"
 #include "portforward.h"
 #include "sessioncommands.h"
 
@@ -74,6 +75,39 @@ TEST_CASE("Forward port is offered only for a remote daemon, Stop only with a fo
     const auto items = portForwardItems({{9000, 3000}}, "box");
     EXPECT_EQ(items.size(), std::size_t(1));
     EXPECT_EQ(items[0].action, std::string("port.forward.stop:9000"));
+}
+
+TEST_CASE("Graphics: the session's answer, the export line, the commands") {
+    const auto answer = parseSessionAnswer("Welcome!\r\nMATTERM_DISPLAY=localhost:10.0\r\nMATTERM_NOWAYPIPE\n");
+    EXPECT_EQ(answer.at("DISPLAY"), std::string("localhost:10.0"));
+    EXPECT(answer.count("NOWAYPIPE") == 1);
+    EXPECT(answer.count("Welcome!") == 0);
+    EXPECT_EQ(waylandDisplayPath("wayland-1", "/run/user/7"), std::string("/run/user/7/wayland-1"));
+    EXPECT_EQ(waylandDisplayPath("/x/wayland-1", "/run/user/7"), std::string("/x/wayland-1"));
+    EXPECT_EQ(exportLine({{GraphicsKind::X11, "localhost:10.0"}, {GraphicsKind::Wayland, "/run/user/7/w-1"}}),
+              std::string("export DISPLAY=localhost:10.0 WAYLAND_DISPLAY=/run/user/7/w-1"));
+    // What the other computer said is typed into a shell: nothing but a plain word goes there.
+    EXPECT_EQ(exportLine({{GraphicsKind::X11, ":0; rm -rf ~"}}), std::string());
+    EXPECT_EQ(exportLine({{GraphicsKind::X11, "$(id)"}}), std::string());
+    EXPECT_EQ(exportLine({}), std::string());
+    // Both go to the other computer inside sh -c '...'.
+    EXPECT(x11SessionCommand().find('\'') == std::string::npos);
+    EXPECT(waylandSessionCommand("/run/user/7/matterm/waypipe-ab.sock").find('\'') == std::string::npos);
+}
+
+TEST_CASE("Graphics entries: only for a remote daemon, start or stop per kind") {
+    EXPECT(graphicsEntries(false, false, false).empty());
+    const auto names = [](bool x, bool w) {
+        std::string all;
+        for (const auto &e : graphicsEntries(true, x, w))
+            all += e.name + "|";
+        return all;
+    };
+    EXPECT_EQ(names(false, false), std::string("Graphics: X11 (ssh -X)|Graphics: Wayland (waypipe)|"));
+    EXPECT_EQ(names(true, false), std::string("Graphics: stop X11|Graphics: Wayland (waypipe)|"
+                                              "Graphics: put the display on the prompt|"));
+    EXPECT_EQ(names(false, true), std::string("Graphics: X11 (ssh -X)|Graphics: stop Wayland|"
+                                              "Graphics: put the display on the prompt|"));
 }
 
 TEST_CASE("Reconnect is offered only for a remote daemon") {

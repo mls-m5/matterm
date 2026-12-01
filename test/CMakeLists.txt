@@ -696,7 +696,8 @@ if(BUILD_TESTING)
         target_link_libraries(sshtunnel_test PRIVATE mls_unit_test_main)
         target_include_directories(sshtunnel_test PRIVATE ${PROJECT_SOURCE_DIR}/src/frontend)
         target_compile_definitions(sshtunnel_test PRIVATE MATTERM_DAEMON_BIN="$<TARGET_FILE:matterm-daemon>"
-                                   FAKE_SSH="${CMAKE_CURRENT_SOURCE_DIR}/fakessh.py")
+                                   FAKE_SSH="${CMAKE_CURRENT_SOURCE_DIR}/fakessh.py"
+                                   FAKE_WAYPIPE="${CMAKE_CURRENT_SOURCE_DIR}/fakewaypipe.py")
         target_link_libraries(sshtunnel_test PRIVATE matterm-daemon-core matterm::unixchannel matterm::transport matterm::vt matterm::terminal)
         add_dependencies(sshtunnel_test matterm-daemon)
         if(TARGET matmux)
