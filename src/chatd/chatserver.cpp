@@ -74,6 +74,20 @@ struct ChatServer::Impl : std::enable_shared_from_this<ChatServer::Impl> {
                 "with --trust-proxy PROXY_ADDRESS.");
         }
     }
+    // --trust-proxy names an address, and a request with X-Forwarded-For came from another one:
+    // most likely the proxy as the container sees it is not the address given (rootless podman
+    // often shows another one), and then every visitor shares the proxy's address. Said once,
+    // with the address to check.
+    void warnUntrustedProxy(const net::ip::address &peer) {
+        if (!warnedUntrusted && options.warn) {
+            warnedUntrusted = true;
+            options.warn("a request carries X-Forwarded-For from " + peer.to_string() +
+                         ", which is not the trusted proxy (--trust-proxy " + options.trustProxy +
+                         "): it counts as one address for every visitor behind it (connection "
+                         "cap, bans and mutes hit everybody). If " + peer.to_string() +
+                         " is your proxy, start chatd with --trust-proxy " + peer.to_string() + ".");
+        }
+    }
     // Counts a not yet handshaken connection against its peer address (not for
     // the trusted proxy, which is one peer for everybody). False: over the cap.
     bool reservePeer(const tcp::socket &socket, std::string &key);
@@ -89,6 +103,7 @@ struct ChatServer::Impl : std::enable_shared_from_this<ChatServer::Impl> {
     std::map<chat::ConnId, std::shared_ptr<Session>> sessions;
     std::size_t pending = 0;
     bool warnedProxy = false;
+    bool warnedUntrusted = false;
     std::map<std::string, std::size_t> pendingByPeer;
     chat::ConnId nextId = 1;
     bool stopped = false;
@@ -248,6 +263,9 @@ private:
         const auto forwarded = request.count("X-Forwarded-For");
         if (forwarded > 0 && impl_.options.trustProxy == "none") {
             impl_.warnProxy();
+        }
+        else if (forwarded > 0 && !impl_.proxy.trusts(peer_)) {
+            impl_.warnUntrustedProxy(peer_);
         }
         const auto client = impl_.proxy.resolve(
             peer_,

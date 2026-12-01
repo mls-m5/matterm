@@ -2,6 +2,7 @@
 // client trying the proxy header, the Origin check, the test listener, slow
 // requests, malformed HTTP and WebSocket traffic. Everything here passes; gaps
 // are in chatissues_test.cpp (docs/CHAT_REVIEW.md).
+#include <mutex>
 #include "chatdfixture.h"
 #include "mls-unit-test/unittest.h"
 #include <atomic>
@@ -90,6 +91,28 @@ TEST_CASE("chatd warns once when a proxy forwards but --trust-proxy is not "
                 {{"X-Forwarded-For", "203.0.113.9"}});
     EXPECT(ok.handshake());
     EXPECT_EQ(quiet->load(), 0);
+}
+
+TEST_CASE("chatd warns once, naming the peer, when X-Forwarded-For comes from "
+          "another address than the trusted proxy") {
+    // The proxy as the container sees it is often not the address given (rootless podman): every
+    // visitor then shares one address and the per-address cap fills the room for everybody.
+    auto said = std::make_shared<std::vector<std::string>>();
+    auto lock = std::make_shared<std::mutex>();
+    chatd::Options o = quick();
+    o.trustProxy = "10.89.0.1"; // Not where the test connects from (127.0.0.1).
+    o.warn = [said, lock](const std::string &text) {
+        std::lock_guard guard(*lock);
+        said->push_back(text);
+    };
+    Running r(o);
+    for (int i = 0; i < 2; ++i) {
+        WsClient proxied(r.server->wsPort(), kOrigin, {{"X-Forwarded-For", "203.0.113.9"}});
+        EXPECT(proxied.handshake());
+    }
+    std::lock_guard guard(*lock);
+    EXPECT_EQ(said->size(), std::size_t(1));
+    EXPECT(!said->empty() && said->front().find("--trust-proxy 127.0.0.1") != std::string::npos);
 }
 
 TEST_CASE("Only the exact Origin passes, in every disguise") {

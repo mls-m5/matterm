@@ -336,13 +336,19 @@ Actions ChatRoom::connected(ConnId id, const std::string &source, Millis now) {
     for (const auto &entry : conns_) {
         unhelloed += !entry.second.joined;
     }
-    if (conns_.size() >= config_.maxConnections ||
-        perSource_[source] >= config_.maxPerSource ||
-        unhelloed >= config_.maxUnhelloed) {
+    // Each limit says itself: "full" for a cap per address reads as if the
+    // room were full for everybody.
+    const char *why = conns_.size() >= config_.maxConnections
+                          ? "the room is full"
+                      : perSource_[source] >= config_.maxPerSource
+                          ? "too many connections from your address (close another chat tab)"
+                      : unhelloed >= config_.maxUnhelloed ? "the room is busy, try again soon"
+                                                          : nullptr;
+    if (why) {
         if (perSource_[source] == 0) {
             perSource_.erase(source);
         }
-        refuse(ErrorCode::Full, "the room is full");
+        refuse(ErrorCode::Full, why);
         return out;
     }
     ++perSource_[source];

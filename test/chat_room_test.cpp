@@ -256,15 +256,25 @@ TEST_CASE("Connection caps: total, per source, without hello, locked, banned") {
     n.connect(2, "a");
     n.connect(3, "a");
     EXPECT(n.closed.count(3) == 1); // Third from one source.
+    // Each cap says which one it is: "full" for one address would read as full for everybody.
+    const auto said = [&](ConnId id, const std::string &text) {
+        for (const auto &line : n.mail[id])
+            if (line.find(text) != std::string::npos)
+                return true;
+        return false;
+    };
+    EXPECT(said(3, "too many connections from your address"));
     n.connect(4, "b");
     EXPECT(n.closed.count(4) == 0);
     n.connect(5, "c");
     EXPECT(n.closed.count(5) == 1); // Three are still without hello.
+    EXPECT(said(5, "the room is busy"));
     n.say(1, "hello\tada");
     n.connect(6, "d");
     EXPECT(n.closed.count(6) == 0);
     n.connect(7, "e");
     EXPECT(n.closed.count(7) == 1); // Four connections in all.
+    EXPECT(said(7, "the room is full"));
     std::string reply;
     n.apply(n.room.admin("lock", n.now, reply));
     n.apply(n.room.closed(6, n.now));
