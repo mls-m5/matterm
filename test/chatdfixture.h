@@ -123,7 +123,7 @@ private:
     bool eof_ = false;
 };
 
-chatd::Options quick() {
+[[maybe_unused]] chatd::Options quick() {
     chatd::Options o;
     o.room.lockBackstop = 400;
     o.room.draftForward = 50;

@@ -1,0 +1,81 @@
+# The chat (src/chat, src/chatd) under the address and undefined-behavior
+# sanitizers, and its fuzz targets under libFuzzer for a few minutes each
+# (test/fuzz/README.md). Weekly, on demand, and when the chat changes.
+name: chat-sanitize
+
+on:
+  schedule:
+    - cron: "41 4 * * 2" # Tuesdays 04:41 UTC
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "src/chat/**"
+      - "src/chatd/**"
+      - "test/fuzz/**"
+      - ".github/workflows/chat-sanitize.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  sanitize:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++ cmake ninja-build libboost-dev
+      - name: Configure and build the chat with sanitizers
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DMATTERM_SANITIZE=ON \
+            -DMATTERM_BUILD_RENDERER=OFF -DMATTERM_BUILD_DEMO=OFF -DMATTERM_BUILD_APP=OFF
+          cmake --build build --target chat_test chatd_test chatd_security_test \
+            chatissues_test chatterm_test mattrix-chat chatroom_fuzz chatd_ws_fuzz
+      - name: Run
+        run: |
+          # A sanitized program can die before main with a high address-space
+          # randomization setting; this is the usual remedy on hosted runners.
+          sudo sysctl -w vm.mmap_rnd_bits=28
+          # The soak test measures memory, which the sanitizer changes: not here.
+          ctest --test-dir build -R "chat" -E "soak" --output-on-failure
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang cmake ninja-build libboost-dev
+      - name: Build the fuzz targets with libFuzzer
+        run: |
+          CC=clang CXX=clang++ cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DMATTERM_FUZZ=ON -DMATTERM_HARDENING=OFF \
+            -DMATTERM_BUILD_RENDERER=OFF -DMATTERM_BUILD_DEMO=OFF -DMATTERM_BUILD_APP=OFF
+          cmake --build build-fuzz --target chatroom_fuzz chatd_ws_fuzz
+      - name: Fuzz the room and the parsers (5 minutes)
+        run: |
+          sudo sysctl -w vm.mmap_rnd_bits=28
+          mkdir -p corpus/room
+          build-fuzz/test/chatroom_fuzz -max_total_time=300 -max_len=2048 corpus/room
+      - name: Fuzz chatd's network side (5 minutes)
+        run: |
+          mkdir -p corpus/ws
+          build-fuzz/test/chatd_ws_fuzz -max_total_time=300 -max_len=2048 -detect_leaks=0 corpus/ws
+      - name: Keep what crashed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-findings
+          path: |
+            crash-*
+            leak-*
+            timeout-*

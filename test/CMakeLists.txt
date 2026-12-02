@@ -896,3 +896,23 @@ if(BUILD_TESTING AND TARGET mattrix-chat AND TARGET ptylink AND TARGET chatd-cor
     add_test(NAME chat_terminal COMMAND chatterm_test)
     set_tests_properties(chat_terminal PROPERTIES TIMEOUT 90)
 endif()
+
+# Fuzz targets of the chat (test/fuzz/README.md): ordinary tests with a
+# seed-driven driver; libFuzzer binaries with clang and -DMATTERM_FUZZ=ON
+# (cmake/Warnings.cmake).
+if(BUILD_TESTING AND TARGET chatd-core)
+    function(matterm_chat_fuzz target test_name inputs)
+        add_executable(${target} fuzz/${target}.cpp)
+        target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_link_libraries(${target} PRIVATE chatd-core)
+        if(MATTERM_FUZZ)
+            target_link_options(${target} PRIVATE -fsanitize=fuzzer)
+        else()
+            target_sources(${target} PRIVATE fuzz/standalone_main.cpp)
+            add_test(NAME ${test_name} COMMAND ${target} ${inputs})
+            set_tests_properties(${test_name} PROPERTIES TIMEOUT 120)
+        endif()
+    endfunction()
+    matterm_chat_fuzz(chatroom_fuzz chat_fuzz_room 30000)
+    matterm_chat_fuzz(chatd_ws_fuzz chat_fuzz_ws 1500)
+endif()

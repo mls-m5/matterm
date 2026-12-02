@@ -238,7 +238,9 @@ forward; Ctrl+Left/Right and Alt+B/Alt+F move by words.
 
 One-line editor (Backspace, Ctrl-U/W/A/E, arrows), 200 characters with a visible
 counter, paste is sanitized and truncated. Commands: `/help`, `/nick NAME`,
-`/clear`, `/who`, `/quit` (Ctrl-C leaves at once). Anything else starting with
+`/who`, `/hide NAME` (stop seeing somebody: only in this client, nobody is
+told, a rename does not bring them back; `/unhide NAME`, `/hide` lists),
+`/quit` (Ctrl-C leaves at once). Anything else starting with
 `/` is an error line and is not sent.
 
 ## 6. Strict input, in layers
@@ -314,6 +316,13 @@ The shared validator is the single point to fuzz hardest.
   ends first is evicted); names are compared by *skeleton* (`l/I/1`, `0/O`,
   `5/S`, `3/E`, `rn/m`, `vv/w`, `_` and `-` folded), also against the reserved
   names.
+* **Limits added for an unwatched public room** (docs/CHAT_PUBLIC_PLAN.md):
+  the caps are flags (`--max-connections`, `--max-per-source`,
+  `--max-per-network`, `--ttl-minutes`); in a full room a member who never
+  posted, or whose last post is over ten minutes old, gives the seat to a
+  newcomer; at most 8 connections from one IPv6 /48 and two connections
+  without hello per source; a taken name is not a violation; a connection the
+  room dropped is closed after 3 s whatever the peer does.
 * **Behind a proxy always set `--trust-proxy`.** Without it every visitor has the
   proxy's address, so the per-source limits, bans and mutes count everybody
   together. The `--test-tcp` listener (loopback, tests only) has no idle timeout.

@@ -6,8 +6,10 @@ question: what has to be true before the address is given to strangers. The
 first pass is [CHAT_REVIEW.md](CHAT_REVIEW.md); its threat model still holds.
 
 Section 1 is what this pass found and fixed. Section 2 is the plan: larger
-changes, each with alternatives and a recommendation, nothing built yet.
-Section 3 is a checklist for the server itself, which no test here can do.
+changes, each with alternatives and a recommendation; **each item says what
+was built since** ("Built:") and what is still open. The owner's rule for all
+of it: the room is not watched, and must work that way. Section 3 is a
+checklist for the server itself, which no test here can do.
 
 ## What "hacked" can mean here
 
@@ -59,7 +61,7 @@ allowed characters, sizes), `X-Forwarded-For` handling, the Origin check, the
 handshake and pending limits, the bounded tables, the operator console's
 output, use of connections after `drop()` inside the room.
 
-## 2. Plan (not built; decisions first)
+## 2. Plan, and what has been built of it
 
 ### 2.1 Somebody with many addresses fills the room
 
@@ -78,6 +80,15 @@ our /64 sources. The operator's `lock` does not help: it locks the attacker in.
 Recommendation: **A, then B**. They cost honest visitors nothing. C only if
 the room is attacked in practice.
 
+**Built: A and B.** In a full room a newcomer gets the seat of a member who
+has never posted (the one here longest, nobody newer than 30 s), else of the
+one whose last post is oldest if it is over 10 minutes old; a room of people
+who talk is full (`RoomConfig::seatGrace`, `seatHold`). One source holds at
+most two connections that have not said hello. B is a fixed cap, not one that
+reacts to pressure: at most 8 connections from one IPv6 /48
+(`--max-per-network`). To reach a silent newcomer before they post, an attacker
+now needs some hundreds of sources in many /48s instead of twenty. Not built: C.
+
 ### 2.2 Nobody is watching the room
 
 The only tool is the console on the server (`podman attach`). Unattended, the
@@ -92,6 +103,15 @@ room has silent limits and nothing else; a message lives up to 45 minutes.
 
 Recommendation: **A and B first, C when the room is used.** Not D.
 
+**Decided: the room is never watched, so not A.** **Built: B**, `/hide NAME`
+(and `/unhide`, `/hide` alone lists): the person's live text, messages and
+coming and going are no longer shown in that client, a rename does not bring
+them back, nobody is told. What an unwatched room still has: the silent limits
+(rates, violations, short bans), the 45 minute life of a message
+(`--ttl-minutes` makes it shorter), text only, and each visitor's own `/hide`.
+What it does not have: anybody who removes a message for everybody. Open: C,
+if that is ever wanted.
+
 ### 2.3 The limits are compiled in
 
 `maxPerSource` (3), `maxConnections` (64) and the rest of `RoomConfig` cannot
@@ -102,6 +122,10 @@ Alternatives: keep 3; raise to 6; flags (`--max-per-source`,
 `--max-connections`, `--ttl-minutes`). Recommendation: **flags**, default
 unchanged, and the compose file passes them from variables.
 
+**Built:** `--max-connections`, `--max-per-source`, `--max-per-network`,
+`--ttl-minutes`; compose variables `CHAT_MAX_CONNECTIONS`,
+`CHAT_MAX_PER_SOURCE`, `CHAT_MAX_PER_NETWORK`, `CHAT_TTL_MINUTES`.
+
 ### 2.4 Mistakes that are not attacks count as violations
 
 Asking for a name that is taken is a violation; five in a minute ban the whole
@@ -110,6 +134,9 @@ can hit this by trying variations. Alternatives: leave it; do not count
 `name-taken`; count it at half weight. Recommendation: **do not count it**
 (the 5 s hello deadline bounds that loop before a join, the 10 s between renames after it), and make
 automatic bans hit the connection's source only for repeated protocol errors.
+
+**Built:** a taken name (at hello or at a rename) is no violation; a refused
+rename uses up the rename. Other violations are as before.
 
 ### 2.5 Links in messages
 
@@ -134,6 +161,13 @@ attack surface (limits, logs, TLS settings, a mistake in a `location`).
 
 Recommendation: **B now, C if the room becomes popular.** The address in the
 demo is then a build setting, not a constant in `web/main.cpp`.
+
+**Built:** the address is `-DMATTERM_CHAT_URL=wss://host/path` in the web
+build, taken by the Pages workflow from the repository variable
+`MATTERM_CHAT_URL`; the source and the example proxy files name no real host.
+**For the owner:** set that variable before the next Pages build (without it
+the demo has no chat, and the workflow warns), and the host name itself (DNS,
+certificate, a `server` block of its own) is work on the server.
 
 ### 2.7 Floods that no program on the server can stop
 
@@ -168,6 +202,17 @@ sanitizers and runs `ctest -R chat`; a fuzz target for `parseClientLine` plus
 `ChatRoom::line`, and one that feeds bytes to a `WsSession` over a socket
 pair. Medium. This is the item that speaks to "run code on the host".
 
+**Built:** `test/fuzz/` (README there): `chatroom_fuzz` (the room, both
+parsers and the client, with the room's promises checked after every step)
+and `chatd_ws_fuzz` (chatd over loopback: raw bytes, bytes after a correct
+upgrade, correctly framed messages). Both run as ordinary tests with a
+seed-driven driver (`chat_fuzz_room`, `chat_fuzz_ws`) and were run here under
+the sanitizers without a finding. `.github/workflows/chat-sanitize.yml` runs
+the chat tests under the sanitizers and both targets under libFuzzer for five
+minutes each, weekly and when the chat changes. **Unverified:** the libFuzzer
+build and the workflow itself (no clang runtime here); the first run on
+GitHub will tell.
+
 ### 2.10 Keeping it patched
 
 The image is built from a floating Debian tag and links Boost and glibc
@@ -175,14 +220,13 @@ statically: a fix in either reaches chatd only when the image is rebuilt.
 Plan: rebuild on a schedule (monthly) and on security notices for Boost.Beast
 and nginx; note the Boost version in the image's labels. Small, operational.
 
-### Order
+### What is left
 
-1. Section 3 (the checklist), today.
-2. 2.3 (flags) and 2.4 (violations): small, and they remove the two ways an
-   honest visitor is turned away.
-3. 2.9 (sanitizers and fuzzing) before the address is spread.
-4. 2.1 A and 2.2 A/B, then 2.8.
-5. 2.6 and 2.7 as one decision.
+1. Section 3 (the checklist), on the server.
+2. The repository variable `MATTERM_CHAT_URL`, and a first run of the
+   `chat-sanitize` workflow.
+3. 2.6 and 2.7 as one decision (own host name; where the server stands).
+4. 2.5 (links), 2.8 (counters) and 2.10 (rebuilds): not started.
 
 ## 3. Checklist on the server (cannot be tested here)
 

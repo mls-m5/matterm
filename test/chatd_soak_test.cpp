@@ -212,6 +212,8 @@ TEST_CASE("Soak: many clients, slow readers, a flood and churn leave memory "
         auto open = quick();
         open.room.maxConnections = 300;
         open.room.maxPerSource = 300;
+        open.room.maxPerNetwork = 300; // Everyone is 127.0.0.1 here.
+        open.room.maxUnhelloedPerSource = 300;
         open.room.maxUnhelloed = 300;
         open.room.connectBurst = 100000;
         open.room.messageBurst = 100000;
@@ -311,6 +313,8 @@ TEST_CASE("Soak: many clients, slow readers, a flood and churn leave memory "
         auto real = quick();
         real.room.connectBurst = 40;
         real.room.maxPerSource = 40;
+        real.room.maxPerNetwork = 40; // Everyone is 127.0.0.1 here.
+        real.room.maxUnhelloedPerSource = 40;
         Running r(real);
         const auto port = r.server->tcpPort();
         Peer watcher(port), sender(port);
@@ -404,6 +408,8 @@ TEST_CASE("Soak: many clients, slow readers, a flood and churn leave memory "
         open.room.connectBurst = 100000;
         open.room.connectRefill = 1;
         open.room.maxPerSource = 100;
+        open.room.maxPerNetwork = 100; // Everyone is 127.0.0.1 here.
+        open.room.maxUnhelloedPerSource = 100;
         Running r(open);
         Peer stayer(r.server->tcpPort());
         EXPECT(stayer.join("stayer"));
