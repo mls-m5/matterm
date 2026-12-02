@@ -25,6 +25,15 @@ services:
       - "--trust-proxy"
       - "${CHAT_PROXY_IP:?set CHAT_PROXY_IP to the address the proxy connects from, or every visitor shares one address}"
       - "--console" # Operator commands: podman attach chatd
+      # Limits (chatd --help); the defaults are chatd's own.
+      - "--max-connections"
+      - "${CHAT_MAX_CONNECTIONS:-64}"
+      - "--max-per-source"
+      - "${CHAT_MAX_PER_SOURCE:-3}"
+      - "--max-per-network"
+      - "${CHAT_MAX_PER_NETWORK:-8}"
+      - "--ttl-minutes"
+      - "${CHAT_TTL_MINUTES:-45}"
     stdin_open: true
     # chatd never connects out; an `internal` network would remove the route too
     # (published ports on it are unverified).

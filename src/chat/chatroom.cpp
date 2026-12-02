@@ -93,6 +93,11 @@ void ChatRoom::drop(Actions &out, ConnId id, Millis, bool announce) {
             perSource_.erase(s);
         }
     }
+    if (auto s = perNetwork_.find(c.network); s != perNetwork_.end()) {
+        if (--s->second == 0) {
+            perNetwork_.erase(s);
+        }
+    }
     const bool wasJoined = c.joined;
     const std::string name = c.name;
     const bool wasShown = c.shown;
@@ -224,6 +229,7 @@ bool ChatRoom::lockBubble(
     entry.text = text;
     ring_.push_back(entry);
     ++messages_;
+    c.lastPost = now;
     ServerLine msg;
     msg.kind = ServerLine::Kind::Msg;
     msg.serial = entry.serial;
@@ -293,7 +299,34 @@ void ChatRoom::join(
     sendAll(out, joined, id);
 }
 
-Actions ChatRoom::connected(ConnId id, const std::string &source, Millis now) {
+ConnId ChatRoom::seatToFree(Millis now) const {
+    ConnId silent = 0, quiet = 0;
+    Millis silentSince = 0, quietSince = 0;
+    for (const auto &[id, c] : conns_) {
+        if (!c.joined) {
+            continue;
+        }
+        if (c.lastPost < 0) {
+            if (now - c.joinedAt >= config_.seatGrace &&
+                (silent == 0 || c.joinedAt < silentSince)) {
+                silent = id;
+                silentSince = c.joinedAt;
+            }
+        }
+        else if (now - c.lastPost >= config_.seatHold &&
+                 (quiet == 0 || c.lastPost < quietSince)) {
+            quiet = id;
+            quietSince = c.lastPost;
+        }
+    }
+    return silent != 0 ? silent : quiet;
+}
+
+Actions ChatRoom::connected(ConnId id,
+                            const std::string &source,
+                            Millis now,
+                            const std::string &networkKey) {
+    const std::string &network = networkKey.empty() ? source : networkKey;
     now_ = now;
     Actions out;
     auto refuse = [&](ErrorCode code, const char *text) {
@@ -332,28 +365,50 @@ Actions ChatRoom::connected(ConnId id, const std::string &source, Millis now) {
             return out;
         }
     }
-    std::size_t unhelloed = 0;
+    std::size_t unhelloed = 0, unhelloedHere = 0;
     for (const auto &entry : conns_) {
         unhelloed += !entry.second.joined;
+        unhelloedHere += !entry.second.joined && entry.second.source == source;
     }
+    const auto count = [](const std::map<std::string, std::size_t> &table,
+                          const std::string &key) {
+        const auto it = table.find(key);
+        return it == table.end() ? std::size_t(0) : it->second;
+    };
+    // Seats go to people who talk (RoomConfig::seatGrace): in a full room
+    // somebody quiet leaves for the newcomer, if there is such a member.
+    const bool full = conns_.size() >= config_.maxConnections;
+    const ConnId leaving = full ? seatToFree(now) : 0;
     // Each limit says itself: "full" for a cap per address reads as if the
     // room were full for everybody.
-    const char *why = conns_.size() >= config_.maxConnections
-                          ? "the room is full"
-                      : perSource_[source] >= config_.maxPerSource
-                          ? "too many connections from your address (close another chat tab)"
-                      : unhelloed >= config_.maxUnhelloed ? "the room is busy, try again soon"
-                                                          : nullptr;
+    const char *why =
+        count(perSource_, source) >= config_.maxPerSource
+            ? "too many connections from your address (close another chat tab)"
+        : count(perNetwork_, network) >= config_.maxPerNetwork
+            ? "too many connections from your network"
+        : full && leaving == 0 ? "the room is full"
+        : unhelloed >= config_.maxUnhelloed ||
+                  unhelloedHere >= config_.maxUnhelloedPerSource
+            ? "the room is busy, try again soon"
+            : nullptr;
     if (why) {
-        if (perSource_[source] == 0) {
-            perSource_.erase(source);
-        }
         refuse(ErrorCode::Full, why);
         return out;
     }
+    if (leaving != 0) {
+        ServerLine e;
+        e.kind = ServerLine::Kind::Error;
+        e.code = ErrorCode::Full;
+        e.text = "the room is full and you were quiet: your seat went to "
+                 "a newcomer, come back any time";
+        disconnectWith(out, leaving, formatServerLine(e));
+        drop(out, leaving, now, true);
+    }
+    ++perNetwork_[network];
     ++perSource_[source];
     Conn c;
     c.source = source;
+    c.network = network;
     c.connectedAt = now;
     c.violationStart = now;
     conns_.emplace(id, std::move(c));
@@ -387,8 +442,9 @@ Actions ChatRoom::line(ConnId id, std::string_view frame, Millis now) {
             violation(out, id, now, "hello");
         }
         else if (findByName(l.name)) {
+            // Not a mistake: nobody can know which names are in use. The
+            // hello deadline ends a connection that only asks.
             sendError(out, id, ErrorCode::NameTaken, "that name is in use");
-            violation(out, id, now, "name");
         }
         else {
             join(out, id, c, l.name, now);
@@ -401,8 +457,10 @@ Actions ChatRoom::line(ConnId id, std::string_view frame, Millis now) {
             violation(out, id, now, "nick");
         }
         else if (owner != 0 && owner != id) {
+            // Not a mistake either, but it uses up the rename (one per
+            // nickInterval), or asking would be free.
+            c.lastNick = now;
             sendError(out, id, ErrorCode::NameTaken, "that name is in use");
-            violation(out, id, now, "name");
         }
         else if (l.name != c.name) {
             c.lastNick = now;

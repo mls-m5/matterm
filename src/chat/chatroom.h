@@ -26,6 +26,18 @@ struct RoomConfig {
     std::size_t maxConnections = 64;
     std::size_t maxPerSource = 3;
     std::size_t maxUnhelloed = 16; // Connections that have not said hello yet.
+    std::size_t maxUnhelloedPerSource = 2; // ... and how many of them one source may hold.
+    // A network is a wider key than a source (an IPv6 /48 around its /64s; the
+    // same as the source for IPv4): somebody with a whole range is not that
+    // many visitors.
+    std::size_t maxPerNetwork = 8;
+    // Seats go to people who talk. When the room is full and somebody new
+    // arrives, a member who has never posted leaves first (the one who has
+    // been here longest, but nobody newer than `seatGrace`), then the one whose
+    // last post is oldest, if it is older than `seatHold`. A room full of
+    // people who are talking is full.
+    Millis seatGrace = 30 * 1000;
+    Millis seatHold = 10 * 60 * 1000;
     Millis helloDeadline = 5000;
     Millis lockBackstop = 6500; // The server locks a still bubble after this.
     // Messages: one token per `messageRefill`, at most `messageBurst` saved.
@@ -64,8 +76,12 @@ class ChatRoom {
 public:
     explicit ChatRoom(RoomConfig config = {});
 
-    // A new connection from `source` (a key such as sourceKey()).
-    Actions connected(ConnId id, const std::string &source, Millis now);
+    // A new connection from `source` (a key such as sourceKey()), inside
+    // `network` (a wider key; empty: the source is its own network).
+    Actions connected(ConnId id,
+                      const std::string &source,
+                      Millis now,
+                      const std::string &network = {});
     // A text frame from a connection.
     Actions line(ConnId id, std::string_view frame, Millis now);
     // A frame the room must not accept (binary, fragmented, too large).
@@ -96,7 +112,8 @@ private:
         std::string name, text;
     };
     struct Conn {
-        std::string source;
+        std::string source, network;
+        Millis lastPost = -1; // Never.
         bool joined = false;
         std::string name;
         Millis connectedAt = 0, joinedAt = 0;
@@ -144,6 +161,9 @@ private:
     RoomConfig config_;
     std::map<ConnId, Conn> conns_;
     std::map<std::string, std::size_t> perSource_;
+    std::map<std::string, std::size_t> perNetwork_;
+    // Who gives up a seat for a newcomer when the room is full; 0: nobody.
+    ConnId seatToFree(Millis now) const;
     std::map<std::string, Millis> bans_;  // Source to the time the ban ends.
     std::map<std::string, Millis> mutes_; // Source to the time the mute ends.
     std::map<std::string, Bucket> messageBuckets_; // By source.

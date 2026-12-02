@@ -32,7 +32,28 @@ void usage(std::ostream &out, const char *program) {
            "  --no-websocket          Do not listen for WebSocket (with "
            "--test-tcp).\n"
            "  --console               Read operator commands from standard "
-           "input.\n";
+           "input.\n"
+           "  --max-connections N     Seats in the room (default 64).\n"
+           "  --max-per-source N      Connections from one address, or one "
+           "IPv6 /64\n"
+           "                          (default 3).\n"
+           "  --max-per-network N     Connections from one IPv6 /48 (default "
+           "8).\n"
+           "  --ttl-minutes N         How long a message is kept (default "
+           "45).\n";
+}
+
+// A whole number in [low, high]; nothing else.
+bool number(const char *text, unsigned low, unsigned high, unsigned &out) {
+    const std::string s = text;
+    unsigned value = 0;
+    const auto parsed = std::from_chars(s.data(), s.data() + s.size(), value);
+    if (s.empty() || parsed.ec != std::errc{} ||
+        parsed.ptr != s.data() + s.size() || value < low || value > high) {
+        return false;
+    }
+    out = value;
+    return true;
 }
 
 bool splitHostPort(const std::string &text,
@@ -92,6 +113,30 @@ int main(int argc, char **argv) {
         }
         else if (arg == "--console") {
             console = true;
+        }
+        else if ((arg == "--max-connections" || arg == "--max-per-source" ||
+                  arg == "--max-per-network" || arg == "--ttl-minutes") &&
+                 i + 1 < argc) {
+            // Bounded: the room's memory and its tables follow these numbers.
+            const bool ttl = arg == "--ttl-minutes";
+            unsigned value = 0;
+            if (!number(argv[++i], 1, ttl ? 24 * 60 : 1024, value)) {
+                std::cerr << arg << " needs a number from 1 to "
+                          << (ttl ? 24 * 60 : 1024) << '\n';
+                return 1;
+            }
+            if (arg == "--max-connections") {
+                options.room.maxConnections = value;
+            }
+            else if (arg == "--max-per-source") {
+                options.room.maxPerSource = value;
+            }
+            else if (arg == "--max-per-network") {
+                options.room.maxPerNetwork = value;
+            }
+            else {
+                options.room.ttl = chat::Millis(value) * 60 * 1000;
+            }
         }
         else {
             usage(std::cerr, argv[0]);

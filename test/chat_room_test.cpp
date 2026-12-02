@@ -246,6 +246,109 @@ TEST_CASE("A message token bucket: burst, then slow down, then it refills") {
     EXPECT_EQ(n.count(2, "msg\t"), 4);
 }
 
+TEST_CASE("A taken name is not a mistake: asking many times bans nobody") {
+    Net n;
+    n.join(1, "ada");
+    n.connect(2, "b");
+    for (int i = 0; i < 12; ++i) {
+        n.say(2, "hello\tada");
+    }
+    EXPECT(n.closed.count(2) == 0);
+    n.say(2, "hello\tbo");
+    EXPECT(n.got(2, "welcome\tbo"));
+    // A rename to a taken name uses up the rename, and is no violation either.
+    for (int i = 0; i < 12; ++i) {
+        n.now += 11000;
+        n.say(2, "nick\tada");
+    }
+    EXPECT(n.closed.count(2) == 0);
+    EXPECT_EQ(n.room.stats().bans, std::size_t(0));
+}
+
+TEST_CASE("Seats go to people who talk: in a full room the quiet leave for a "
+          "newcomer, the talking stay") {
+    RoomConfig config;
+    config.maxConnections = 3;
+    Net n(config);
+    const auto said = [&](ConnId id, const std::string &text) {
+        for (const auto &line : n.mail[id])
+            if (line.find(text) != std::string::npos)
+                return true;
+        return false;
+    };
+    n.join(1, "ada");
+    n.now += 1000;
+    n.join(2, "bo");
+    n.now += 1000;
+    n.join(3, "cy");
+    // Everybody just arrived: nobody gives up a seat yet.
+    n.connect(4, "d");
+    EXPECT(n.closed.count(4) == 1);
+    EXPECT(said(4, "the room is full"));
+    // ada posts; bo and cy stay silent past the grace time.
+    n.say(1, "draft\t1\thello");
+    n.say(1, "lock\t1");
+    n.now += config.seatGrace;
+    n.connect(5, "e");
+    EXPECT(n.closed.count(5) == 0);
+    EXPECT(n.closed.count(2) == 1); // The silent one who was here longest.
+    EXPECT(said(2, "you were quiet"));
+    EXPECT(n.got(1, "leave\tbo"));
+    n.say(5, "hello\tdee");
+    n.connect(6, "f");
+    EXPECT(n.closed.count(6) == 0);
+    EXPECT(n.closed.count(3) == 1); // cy; dee is new, ada has talked.
+    n.say(6, "hello\teve");
+    // ada talked a moment ago and the others are new: full for now.
+    n.connect(7, "g");
+    EXPECT(n.closed.count(7) == 1);
+    EXPECT(n.closed.count(1) == 0);
+    // Long after her last post, and with the others talking, ada's seat goes too.
+    n.now += config.seatHold;
+    n.say(5, "draft\t1\thi");
+    n.say(5, "lock\t1");
+    n.say(6, "draft\t1\tho");
+    n.say(6, "lock\t1");
+    n.connect(8, "h");
+    EXPECT(n.closed.count(8) == 0);
+    EXPECT(n.closed.count(1) == 1);
+    EXPECT_EQ(n.room.stats().connections, std::size_t(3));
+}
+
+TEST_CASE("A network (an IPv6 /48) has its own cap, and one source cannot "
+          "hold the hello places") {
+    RoomConfig config;
+    config.maxPerNetwork = 4;
+    Net n(config);
+    const auto said = [&](ConnId id, const std::string &text) {
+        for (const auto &line : n.mail[id])
+            if (line.find(text) != std::string::npos)
+                return true;
+        return false;
+    };
+    // Four sources of one network, one connection each: the fifth is refused.
+    for (ConnId id = 1; id <= 5; ++id) {
+        n.apply(n.room.connected(id, "2001:db8:0:" + std::to_string(id) + "::/64", n.now, "2001:db8::/48"));
+        n.say(id, "hello\tuser" + std::to_string(id));
+    }
+    EXPECT(n.closed.count(4) == 0);
+    EXPECT(n.closed.count(5) == 1);
+    EXPECT(said(5, "too many connections from your network"));
+    // Another network is not touched; one leaving frees the place.
+    n.apply(n.room.connected(6, "2001:db8:1:1::/64", n.now, "2001:db8:1::/48"));
+    EXPECT(n.closed.count(6) == 0);
+    n.apply(n.room.closed(1, n.now));
+    n.apply(n.room.connected(7, "2001:db8:0:7::/64", n.now, "2001:db8::/48"));
+    EXPECT(n.closed.count(7) == 0);
+    // Without hello, a source holds two places and no more.
+    n.connect(10, "v4");
+    n.connect(11, "v4");
+    n.connect(12, "v4");
+    EXPECT(n.closed.count(11) == 0);
+    EXPECT(n.closed.count(12) == 1);
+    EXPECT(said(12, "the room is busy"));
+}
+
 TEST_CASE("Connection caps: total, per source, without hello, locked, banned") {
     RoomConfig config;
     config.maxConnections = 4;

@@ -28,6 +28,11 @@ Things to know:
   visitor shares the proxy's address and one person's ban or the 3-connection cap
   hits everybody. chatd also prints a warning once if a request carries
   `X-Forwarded-For` while `--trust-proxy` is unset.
+* The limits are flags, passed by compose from variables with chatd's defaults:
+  `CHAT_MAX_CONNECTIONS` (64 seats), `CHAT_MAX_PER_SOURCE` (3 connections per
+  address or IPv6 /64), `CHAT_MAX_PER_NETWORK` (8 per IPv6 /48),
+  `CHAT_TTL_MINUTES` (45). In a full room a member who never posted, or whose
+  last post is old, gives the seat to a newcomer.
 * `--trust-proxy` takes the one address nginx/Caddy connects from; the container
   sees the host side of its network (for example `10.89.0.1`), not `127.0.0.1`.
   Without it, every visitor looks like the proxy and the per-address limits count

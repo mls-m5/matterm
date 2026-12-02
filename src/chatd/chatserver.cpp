@@ -27,6 +27,17 @@ std::string_view view(boost::beast::string_view s) {
     return {s.data(), s.size()};
 }
 
+// The wider key of an address: its IPv6 /48 (what one customer often has,
+// 65536 of the /64 sources), or the address itself for IPv4.
+std::string networkKey(const net::ip::address &address) {
+    if (address.is_v6() && !address.to_v6().is_v4_mapped()) {
+        auto bytes = address.to_v6().to_bytes();
+        std::fill(bytes.begin() + 6, bytes.end(), 0);
+        return net::ip::address_v6(bytes).to_string() + "/48";
+    }
+    return server::sourceKey(address);
+}
+
 constexpr auto kHandshakeTimeout = std::chrono::seconds(5);
 constexpr auto kIdleTimeout = std::chrono::seconds(90);
 constexpr auto kCloseGrace = std::chrono::seconds(3);
@@ -57,7 +68,8 @@ struct ChatServer::Impl : std::enable_shared_from_this<ChatServer::Impl> {
     void apply(const chat::Actions &actions);
     void reschedule();
     void onOpen(const std::shared_ptr<Session> &session,
-                const std::string &source);
+                const std::string &source,
+                const std::string &network);
     void onLine(chat::ConnId id, std::string_view frame);
     void onBadFrame(chat::ConnId id);
     void onClosed(chat::ConnId id);
@@ -296,6 +308,7 @@ private:
             return;
         }
         source_ = server::sourceKey(*client);
+        network_ = networkKey(*client);
         ws_.read_message_max(chat::kMaxFrameBytes);
         ws::permessage_deflate compression;
         compression.server_enable = false;
@@ -311,7 +324,7 @@ private:
                                  s.finish();
                                  return;
                              }
-                             s.impl_.onOpen(self, s.source_);
+                             s.impl_.onOpen(self, s.source_, s.network_);
                              s.read();
                          });
     }
@@ -359,7 +372,7 @@ private:
     beast::flat_buffer rbuf_;
     http::request_parser<http::empty_body> parser_;
     net::ip::address peer_;
-    std::string source_;
+    std::string source_, network_;
     bool closeStarted_ = false;
 };
 
@@ -371,9 +384,10 @@ public:
         , socket_(std::move(socket))
         , rbuf_(chat::kMaxFrameBytes + 2) {
         source_ = server::sourceKey(socket_.remote_endpoint().address());
+        network_ = networkKey(socket_.remote_endpoint().address());
     }
     void start() override {
-        impl_.onOpen(shared_from_this(), source_);
+        impl_.onOpen(shared_from_this(), source_, network_);
         read();
     }
     void write() override {
@@ -452,7 +466,7 @@ private:
 
     tcp::socket socket_;
     net::streambuf rbuf_;
-    std::string source_;
+    std::string source_, network_;
 };
 
 void ChatServer::Impl::apply(const chat::Actions &actions) {
@@ -499,13 +513,14 @@ void ChatServer::Impl::reschedule() {
 }
 
 void ChatServer::Impl::onOpen(const std::shared_ptr<Session> &session,
-                              const std::string &source) {
+                              const std::string &source,
+                              const std::string &network) {
     if (pending > 0) {
         --pending;
     }
     releasePeer(*session);
     session->open_ = true;
-    apply(room.connected(session->id(), source, now()));
+    apply(room.connected(session->id(), source, now(), network));
     reschedule();
 }
 
