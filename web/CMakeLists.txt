@@ -13,6 +13,13 @@ if(NOT EMSCRIPTEN)
     message(FATAL_ERROR "Configure with emcmake (see the comment at the top).")
 endif()
 
+# The chat server the demo's `chat` command connects to (wss://host/path).
+# Not in the source: the deployment sets it. Empty: the command exists only on
+# a page opened with ?chat=wss://...
+set(MATTERM_CHAT_URL "" CACHE STRING "Chat server of the demo page (wss://host/path), or empty")
+if(MATTERM_CHAT_URL AND NOT MATTERM_CHAT_URL MATCHES "^wss?://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._/-]*)?$")
+    message(FATAL_ERROR "MATTERM_CHAT_URL must look like wss://host/path: ${MATTERM_CHAT_URL}")
+endif()
 set(MATTERM_FONT "" CACHE FILEPATH "TrueType font bundled into the page")
 if(NOT MATTERM_FONT OR NOT EXISTS "${MATTERM_FONT}")
     message(FATAL_ERROR "Set -DMATTERM_FONT=<path to JetBrainsMono-Regular.ttf>")
@@ -65,6 +72,7 @@ target_link_options(matterm-web-core PUBLIC ${sdl_flags})
 
 add_executable(matterm-web main.cpp websocketchannel.cpp)
 target_link_libraries(matterm-web PRIVATE matterm-web-core)
+target_compile_definitions(matterm-web PRIVATE "MATTERM_CHAT_URL=\"${MATTERM_CHAT_URL}\"")
 # <build>/site/ (index.html, index.js/.wasm/.data, login.js, style.css) is what
 # matterm-server --static-dir serves.
 set_target_properties(matterm-web PROPERTIES

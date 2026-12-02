@@ -54,10 +54,19 @@ jobs:
           "$HOME/emsdk/emsdk" activate "${EMSDK_VERSION}"
 
       - name: Build the web client
+        env:
+          MATTERM_CHAT_URL: ${{ vars.MATTERM_CHAT_URL }}
         run: |
           source "$HOME/emsdk/emsdk_env.sh"
+          # The chat server's address is a repository variable (Settings,
+          # Secrets and variables, Actions, Variables: MATTERM_CHAT_URL =
+          # wss://host/path), not part of the source.
+          if [ -z "$MATTERM_CHAT_URL" ]; then
+            echo "::warning::MATTERM_CHAT_URL is not set: the demo is built without a chat server"
+          fi
           emcmake cmake -S web -B build-web -DCMAKE_BUILD_TYPE=Release \
-            -DMATTERM_FONT="$PWD/font/JetBrainsMono-Regular.ttf"
+            -DMATTERM_FONT="$PWD/font/JetBrainsMono-Regular.ttf" \
+            -DMATTERM_CHAT_URL="$MATTERM_CHAT_URL"
           cmake --build build-web -j"$(nproc)"
 
       - name: Assemble the site

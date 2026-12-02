@@ -12,15 +12,15 @@ limit_req_zone  $binary_remote_addr zone=chat_req:10m rate=5r/s;
 
 server {
     listen 443 ssl http2;
-    server_name xn--laserskld-67a.se;
+    server_name chat.example.org;
 
     ssl_protocols TLSv1.2 TLSv1.3;
     # chatd's own 5 s handshake deadline starts only after nginx has read the request.
     client_header_timeout 10s;
     client_body_timeout   10s;
 
-    ssl_certificate     /etc/letsencrypt/live/xn--laserskld-67a.se/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/xn--laserskld-67a.se/privkey.pem;
+    ssl_certificate     /etc/letsencrypt/live/chat.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/chat.example.org/privkey.pem;
 
     # Only /matterm is the chat (the demo's default address); chatd itself wants /; everything else is a plain 404 here.
     location / {

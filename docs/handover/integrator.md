@@ -47,7 +47,7 @@ MATTERM_DAEMON=$PWD/build/matterm-daemon NODE_PATH=$HOME/pw/node_modules \
 
 ## What was built (since the early tabs work), in the order the owner asked
 
-1. **Chat server** default `wss://xn--laserskld-67a.se/matterm`; podman/nginx deployment stays out of
+1. **Chat server** address: a build setting (`MATTERM_CHAT_URL`, a repository variable for Pages); podman/nginx deployment stays out of
    the repo (public).
 2. **Selection polish**: single cell visible, Shift+click extends from the anchor, double click selects a word.
 3. **Tabs, panes, splits** (cells chrome, split tree, tab = a layout, pixel splits proportional, prefix

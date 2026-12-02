@@ -38,6 +38,10 @@
 #include <utility>
 #include <vector>
 
+#ifndef MATTERM_CHAT_URL
+#define MATTERM_CHAT_URL "" // The demo's chat server; set by the build.
+#endif
+
 using namespace frontend;
 using MouseEvent = InputEncoder::MouseEvent;
 
@@ -1517,12 +1521,13 @@ void startDemoPane(WebPane &pane) {
     // otherwise). It still asks before it connects and names the server.
     // login.js opens the WebSocket (window.mattermChat).
     {
-        // The demo's own chat server unless ?chat= names another one
-        // (?chat=off turns the command off). wss://: a page served over https
+        // The chat server this page was built for (-DMATTERM_CHAT_URL, see
+        // web/CMakeLists.txt) unless ?chat= names another one (?chat=off
+        // turns the command off; so does a build without an address). wss://: a page served over https
         // cannot open a plain ws:// socket.
         std::string chat = queryParam("chat");
         if (chat.empty()) {
-            chat = "wss://xn--laserskld-67a.se/matterm";
+            chat = MATTERM_CHAT_URL; // A build setting; empty: no chat by default.
         }
         else if (chat == "off") {
             chat.clear();

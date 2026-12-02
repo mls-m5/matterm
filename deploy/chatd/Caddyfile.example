@@ -13,7 +13,7 @@
 	}
 }
 
-xn--laserskld-67a.se {
+chat.example.org {
 	request_body {
 		max_size 1KB
 	}
