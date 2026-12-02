@@ -61,6 +61,10 @@ public:
     // An operator command (the console); returns the text to print. Must be
     // called on the io_context's thread.
     std::string console(std::string_view command);
+    // Connections the transport still holds (handshaking, in the room, or being
+    // closed). Never more than a few above the room's: a connection the room has
+    // dropped is gone within a few seconds.
+    std::size_t sessions() const;
     chat::ChatRoom::Stats stats() const;
 
 private:

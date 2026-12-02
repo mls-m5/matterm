@@ -98,6 +98,8 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
+    // A console whose reader went away must not end the room.
+    std::signal(SIGPIPE, SIG_IGN);
     try {
         options.warn = [](const std::string &text) {
             std::cerr << "chatd: WARNING: " << text << '\n';

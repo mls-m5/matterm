@@ -368,4 +368,41 @@ TEST_CASE(
     }
 }
 
+TEST_CASE("A connection the room dropped is gone from the server too, also when "
+          "it never reads and keeps sending") {
+    auto options = quick();
+    options.room.maxBacklogBytes = 8 * 1024;
+    Running r(options);
+    WsClient zed(r.server->wsPort(), kOrigin);
+    // A small receive buffer, so that what the server writes soon has nowhere to go.
+    const int small = 1024;
+    setsockopt(zed.stream.next_layer().native_handle(), SOL_SOCKET, SO_RCVBUF, &small, sizeof small);
+    EXPECT(zed.handshake());
+    zed.send("hello\tzed");
+    EXPECT(zed.expect("ready"));
+    EXPECT_EQ(r.sessions(), std::size_t(1));
+    // zed stops reading; the operator talks until the room drops it for its backlog.
+    const std::string text(190, 'x');
+    bool dropped = false;
+    for (int round = 0; round < 2000 && !dropped; ++round) {
+        for (int i = 0; i < 100; ++i) {
+            std::string line = "say ";
+            for (int k = 0; k < 190; ++k) {
+                line += char('a' + (i + k) % 26);
+            }
+            r.console(line);
+        }
+        dropped = r.console("list").find(" zed ") == std::string::npos;
+    }
+    EXPECT(dropped);
+    // It keeps the connection busy (pings count as life) and never reads.
+    const auto until = Clock::now() + std::chrono::seconds(5);
+    beast::error_code ec;
+    while (Clock::now() < until && r.sessions() != 0) {
+        zed.stream.ping({}, ec);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    EXPECT_EQ(r.sessions(), std::size_t(0));
+}
+
 TEST_SUIT_END

@@ -20,7 +20,12 @@ xn--laserskld-67a.se {
 	# chatd wants the path /; the demo connects to /matterm.
 	handle /matterm {
 		rewrite * /
-		reverse_proxy 127.0.0.1:8097
+		reverse_proxy 127.0.0.1:8097 {
+			# chatd has no logins: cookies and credentials of this host's
+			# other services are none of its business.
+			header_up -Cookie
+			header_up -Authorization
+		}
 	}
 	handle {
 		respond 404

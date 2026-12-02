@@ -397,26 +397,41 @@
     return {
       open: function () {
         const url = window.mattermChatUrl || ""; // set by main.cpp (default or ?chat=)
+        if (socket) {
+          this.close(); // One connection at a time.
+        }
+        let s = null;
         try {
-          socket = new WebSocket(url);
+          s = new WebSocket(url);
         } catch (e) {
-          socket = null;
           emit(2);
           return;
         }
-        socket.onopen = function () {
-          emit(0);
-        };
-        socket.onmessage = function (event) {
-          if (typeof event.data === "string") {
-            emit(1, event.data);
-          } else {
-            socket.close(); // The chat sends text frames only.
+        socket = s;
+        // A socket that was closed here (or replaced) says nothing more: what it
+        // still delivers must not reach the next chat.
+        s.onopen = function () {
+          if (socket === s) {
+            emit(0);
           }
         };
-        socket.onclose = function () {
-          socket = null;
-          emit(2);
+        s.onmessage = function (event) {
+          if (socket !== s) {
+            return;
+          }
+          // Short text frames only (the chat's limit is 1 KiB a frame): anything
+          // else is not the chat, and a huge frame must not reach the terminal.
+          if (typeof event.data === "string" && event.data.length <= 2048) {
+            emit(1, event.data);
+          } else {
+            s.close();
+          }
+        };
+        s.onclose = function () {
+          if (socket === s) {
+            socket = null;
+            emit(2);
+          }
         };
       },
       send: function (line) {

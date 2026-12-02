@@ -47,6 +47,12 @@ struct Running {
         net::post(io, [&] { promise.set_value(server->console(command)); });
         return future.get();
     }
+    std::size_t sessions() {
+        std::promise<std::size_t> promise;
+        auto future = promise.get_future();
+        net::post(io, [&] { promise.set_value(server->sessions()); });
+        return future.get();
+    }
     net::io_context io;
     std::unique_ptr<chatd::ChatServer> server;
     std::thread thread;

@@ -247,6 +247,7 @@ TEST_CASE("Fuzz: garbage, fragments and floods over TCP leave the server up "
         state = state * 6364136223846793005ull + 1442695040888963407ull;
         return std::uint32_t(state >> 33);
     };
+    const std::string longLine(300, 'a'); // Lives as long as `pieces` points at it.
     const char *pieces[] = {"hello\tmal",
                             "draft\t1\thi",
                             "lock\t1",
@@ -257,7 +258,7 @@ TEST_CASE("Fuzz: garbage, fragments and floods over TCP leave the server up "
                             "\xff\xfe",
                             "nick\tzed",
                             "draft\t999999999\tx",
-                            std::string(300, 'a').c_str(),
+                            longLine.c_str(),
                             "msg\t1\tbo\tx",
                             "\x00"};
     for (int round = 0; round < 40; ++round) {

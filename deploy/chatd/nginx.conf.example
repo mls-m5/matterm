@@ -43,6 +43,10 @@ server {
         # The Origin header goes through untouched; chatd checks it.
         # Replace, never append: a client-supplied X-Forwarded-For is not ours.
         proxy_set_header X-Forwarded-For $remote_addr;
+        # chatd has no logins: cookies and credentials of this host's other
+        # services are none of its business.
+        proxy_set_header Cookie        "";
+        proxy_set_header Authorization "";
         proxy_read_timeout 120s;
         proxy_send_timeout 30s;
     }

@@ -4,6 +4,10 @@
 CHAT.md section 7, "Limits added after the review"); the six issue suites now run
 as normal tests (`chat_fix_*`).
 
+A second pass (a lingering dropped connection, the accept loop, the demo's
+bridge, the proxy examples) and the plan for opening the room to everybody are
+in [CHAT_PUBLIC_PLAN.md](CHAT_PUBLIC_PLAN.md).
+
 An independent review of the chat (`src/chat/`, `src/chatd/`, `app/chat/`) against
 the design in [CHAT.md](CHAT.md). Method: read the code, write a threat model,
 write negative and fuzz tests first, measure what they show. No production code

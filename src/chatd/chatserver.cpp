@@ -64,6 +64,24 @@ struct ChatServer::Impl : std::enable_shared_from_this<ChatServer::Impl> {
     void backlog(chat::ConnId id, std::size_t bytes);
     void acceptWs();
     void acceptTcp();
+    // An id no live connection has, and never 0 (the room's "nobody"): the
+    // counter wraps after four thousand million connections.
+    chat::ConnId takeId() {
+        while (nextId == 0 || sessions.count(nextId)) {
+            ++nextId;
+        }
+        return nextId++;
+    }
+    void acceptLater(std::function<void()> again) {
+        auto wait = std::make_shared<net::steady_timer>(
+            io, std::chrono::milliseconds(200));
+        wait->async_wait([self = shared_from_this(), wait, again = std::move(again)](
+                             beast::error_code) {
+            if (!self->stopped) {
+                again();
+            }
+        });
+    }
     void warnProxy() {
         if (!warnedProxy && options.warn) {
             warnedProxy = true;
@@ -446,10 +464,14 @@ void ChatServer::Impl::apply(const chat::Actions &actions) {
         const auto session = it->second; // Keep it alive while we act on it.
         if (a.close) {
             session->close();
-            // A stuck writer must not keep the slot: close after a grace time.
+            // The room has already forgotten this connection, so nothing counts
+            // it any more. It gets a grace time for what is queued and for a
+            // polite close, then the socket is closed whatever the other side
+            // does (a peer that never reads would keep a write, and the close
+            // behind it, waiting for ever).
             auto grace = std::make_shared<net::steady_timer>(io, kCloseGrace);
             grace->async_wait(
-                [session, grace](beast::error_code) { session->shutdown(); });
+                [session, grace](beast::error_code) { session->abort(); });
         }
         else {
             session->enqueue(a.line);
@@ -576,7 +598,7 @@ void ChatServer::Impl::acceptWs() {
                 }
                 else {
                     ++self->pending;
-                    const auto id = self->nextId++;
+                    const auto id = self->takeId();
                     try {
                         auto session = std::make_shared<WsSession>(
                             *self, id, std::move(socket));
@@ -591,6 +613,11 @@ void ChatServer::Impl::acceptWs() {
                         }
                     }
                 }
+            }
+            else {
+                // No descriptors left, most likely: wait instead of spinning.
+                self->acceptLater([self] { self->acceptWs(); });
+                return;
             }
             self->acceptWs();
         });
@@ -611,7 +638,7 @@ void ChatServer::Impl::acceptTcp() {
                 }
                 else {
                     ++self->pending;
-                    const auto id = self->nextId++;
+                    const auto id = self->takeId();
                     try {
                         auto session = std::make_shared<TcpSession>(
                             *self, id, std::move(socket));
@@ -626,6 +653,11 @@ void ChatServer::Impl::acceptTcp() {
                         }
                     }
                 }
+            }
+            else {
+                // No descriptors left, most likely: wait instead of spinning.
+                self->acceptLater([self] { self->acceptTcp(); });
+                return;
             }
             self->acceptTcp();
         });
@@ -721,6 +753,10 @@ std::string ChatServer::console(std::string_view command) {
     impl_->apply(impl_->room.admin(command, impl_->now(), reply));
     impl_->reschedule();
     return reply;
+}
+
+std::size_t ChatServer::sessions() const {
+    return impl_->sessions.size();
 }
 
 chat::ChatRoom::Stats ChatServer::stats() const {
