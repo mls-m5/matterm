@@ -179,6 +179,57 @@ TEST_CASE("Welcome, users, history and ready make the room appear") {
     EXPECT(c.takeEvents().empty());
 }
 
+TEST_CASE("Hiding a person: their text, messages and coming and going are not "
+          "shown here, a new name does not bring them back") {
+    Scripted s;
+    s.feed("join\tpest");
+    s.feed("draft\tpest\tannoying");
+    s.advance(500);
+    EXPECT_EQ(s.client.typers().size(), std::size_t(1));
+    s.client.takeEvents();
+    EXPECT(!s.client.hide("ada"));      // Not yourself.
+    EXPECT(!s.client.hide("x"));        // Not a name.
+    EXPECT(!s.client.hide("bad name"));
+    EXPECT(s.client.hide("pest"));
+    EXPECT(s.client.typers().empty());
+    // Nothing of theirs is shown, in any spelling the room treats as the same.
+    s.feed("draft\tpest\tmore");
+    s.feed("msg\t7\tpest\tmore");
+    s.feed("msg\t8\tbo\thello");
+    s.advance(500);
+    EXPECT(s.client.typers().empty());
+    EXPECT_EQ(s.client.history().size(), std::size_t(1));
+    EXPECT(s.client.history()[0].name == "bo");
+    // A rename is a leave and then a join: the new name is hidden too.
+    s.feed("leave\tpest");
+    s.feed("join\tangel");
+    s.feed("msg\t9\tangel\tit is me again");
+    // Somebody else who joins later is not.
+    s.feed("leave\tangel");
+    s.feed("online\t2");
+    s.feed("join\tcy");
+    s.feed("msg\t10\tcy\thi");
+    s.advance(500);
+    EXPECT_EQ(s.client.history().size(), std::size_t(2));
+    EXPECT(s.client.history()[1].name == "cy");
+    for (const auto &e : s.client.takeEvents()) {
+        EXPECT(e.name != "pest" && e.name != "angel");
+        EXPECT(e.bubble.name != "pest" && e.bubble.name != "angel");
+    }
+    EXPECT_EQ(s.client.hiddenNames().size(), std::size_t(2));
+    // Undone by name.
+    EXPECT(s.client.unhide("angel"));
+    EXPECT(!s.client.unhide("angel"));
+    s.feed("msg\t11\tangel\tsorry");
+    s.advance(500);
+    EXPECT_EQ(s.client.history().size(), std::size_t(3));
+    // The list is bounded.
+    for (int i = 0; i < 200; ++i) {
+        EXPECT(s.client.hide("user" + std::to_string(1000 + i)));
+    }
+    EXPECT(s.client.hiddenNames().size() <= std::size_t(64));
+}
+
 TEST_CASE("A name that is taken asks for another one") {
     Client c(named("ada"));
     c.connect(0);

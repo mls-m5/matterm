@@ -245,10 +245,31 @@ private:
             }
             view_->note("here: " + names);
         }
+        else if (verb == "/hide" || verb == "/unhide") {
+            // Local only: nobody is told.
+            if (arg.empty()) {
+                std::string names;
+                for (const auto &n : client_->hiddenNames()) {
+                    names += (names.empty() ? "" : ", ") + n;
+                }
+                view_->note(names.empty() ? "nobody is hidden (/hide NAME)"
+                                         : "hidden: " + names);
+            }
+            else if (verb == "/hide") {
+                view_->note(client_->hide(arg)
+                               ? "you no longer see " + arg +
+                                     " (only you; /unhide " + arg + " undoes it)"
+                               : "/hide NAME: the name of somebody else");
+            }
+            else {
+                view_->note(client_->unhide(arg) ? "you see " + arg + " again"
+                                             : "that name was not hidden");
+            }
+        }
         else if (verb == "/help") {
             view_->note("Enter sends at once, five quiet seconds send too. "
                         "Ctrl-C leaves.");
-            view_->note("/nick NAME   /who   /quit   (everything you type is "
+            view_->note("/nick NAME   /who   /hide NAME   /quit   (everything you type is "
                         "seen live)");
         }
         else {

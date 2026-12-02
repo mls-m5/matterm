@@ -103,6 +103,16 @@ public:
     Out hello(const std::string &name, Millis now);
     Out rename(const std::string &name, Millis now);
 
+    // Stop showing a person here (their live text, their messages, their
+    // coming and going). Only this client: the room and the others are not
+    // told. A hidden person who takes another name stays hidden. false: not a
+    // name, or the own name. Names compare as in the room (look-alikes are one).
+    bool hide(const std::string &name);
+    bool unhide(const std::string &name);
+    const std::vector<std::string> &hiddenNames() const noexcept {
+        return hiddenNames_;
+    }
+
     // The whole text of the own bubble after an edit. false: not allowed (a
     // character the room refuses, or too long); nothing changed.
     bool edit(const std::string &text, Millis now, Out &out);
@@ -184,6 +194,9 @@ private:
     std::vector<Event> events_;
     std::string reason_;
     int badLines_ = 0;
+    bool isHidden(const std::string &name) const;
+    std::vector<std::string> hiddenNames_; // At most 64, oldest first.
+    bool hiddenLeft_ = false; // The last line was a hidden person leaving.
 };
 
 } // namespace chat

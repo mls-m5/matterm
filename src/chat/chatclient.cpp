@@ -304,6 +304,64 @@ std::optional<Millis> ChatClient::nextDeadline() const {
     return best;
 }
 
+bool ChatClient::isHidden(const std::string &name) const {
+    if (hiddenNames_.empty()) {
+        return false;
+    }
+    const std::string key = nameSkeleton(name);
+    return std::any_of(
+        hiddenNames_.begin(), hiddenNames_.end(), [&](const std::string &n) {
+            return nameSkeleton(n) == key;
+        });
+}
+
+bool ChatClient::hide(const std::string &name) {
+    // A name the room would refuse (a reserved one) can still be typed here.
+    if (name.size() < kMinNameChars || name.size() > kMaxNameChars ||
+        nameSkeleton(name) == nameSkeleton(name_)) {
+        return false;
+    }
+    for (const char c : name) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '_' || c == '-';
+        if (!ok) {
+            return false;
+        }
+    }
+    if (!isHidden(name)) {
+        if (hiddenNames_.size() >= 64) {
+            hiddenNames_.erase(hiddenNames_.begin());
+        }
+        hiddenNames_.push_back(name);
+    }
+    const auto before = typers_.size();
+    typers_.erase(
+        std::remove_if(typers_.begin(),
+                       typers_.end(),
+                       [&](const Typer &t) { return isHidden(t.name); }),
+        typers_.end());
+    typersChanged_ = typersChanged_ || typers_.size() != before;
+    delayed_.erase(std::remove_if(delayed_.begin(),
+                                  delayed_.end(),
+                                  [&](const Delayed &d) {
+                                      return isHidden(d.bubble.name);
+                                  }),
+                   delayed_.end());
+    return true;
+}
+
+bool ChatClient::unhide(const std::string &name) {
+    const std::string key = nameSkeleton(name);
+    const auto before = hiddenNames_.size();
+    hiddenNames_.erase(std::remove_if(hiddenNames_.begin(),
+                                      hiddenNames_.end(),
+                                      [&](const std::string &n) {
+                                          return nameSkeleton(n) == key;
+                                      }),
+                       hiddenNames_.end());
+    return hiddenNames_.size() != before;
+}
+
 ChatClient::Out ChatClient::receive(std::string_view frame, Millis now) {
     Out out;
     if (state_ == State::Off || state_ == State::Closed) {
@@ -319,6 +377,10 @@ ChatClient::Out ChatClient::receive(std::string_view frame, Millis now) {
         return out;
     }
     const ServerLine &l = parsed.line;
+    // A rename reaches the others as a leave and, in the next line, a join:
+    // a hidden person does not come back by taking another name.
+    const bool afterHiddenLeft = hiddenLeft_;
+    hiddenLeft_ = false;
     switch (l.kind) {
     case ServerLine::Kind::Welcome:
         name_ = l.name;
@@ -331,6 +393,9 @@ ChatClient::Out ChatClient::receive(std::string_view frame, Millis now) {
         }
         break;
     case ServerLine::Kind::Hist: {
+        if (isHidden(l.name)) {
+            break;
+        }
         Bubble b;
         b.serial = l.serial;
         b.name = l.name;
@@ -353,7 +418,7 @@ ChatClient::Out ChatClient::receive(std::string_view frame, Millis now) {
         }
         break;
     case ServerLine::Kind::Draft:
-        if (l.name != name_) {
+        if (l.name != name_ && !isHidden(l.name)) {
             auto it =
                 std::find_if(typers_.begin(),
                              typers_.end(),
@@ -410,6 +475,9 @@ ChatClient::Out ChatClient::receive(std::string_view frame, Millis now) {
         online_ = l.count;
         break;
     case ServerLine::Kind::Msg: {
+        if (isHidden(l.name)) {
+            break;
+        }
         Bubble b;
         b.serial = l.serial;
         b.name = l.name;
@@ -474,7 +542,10 @@ ChatClient::Out ChatClient::receive(std::string_view frame, Millis now) {
             users_.size() < config_.maxUsers) {
             users_.push_back(l.name);
         }
-        {
+        if (afterHiddenLeft && l.name != name_) {
+            hide(l.name);
+        }
+        if (!isHidden(l.name)) {
             Event e;
             e.kind = Event::Kind::Join;
             e.name = l.name;
@@ -489,7 +560,10 @@ ChatClient::Out ChatClient::receive(std::string_view frame, Millis now) {
                            typers_.end(),
                            [&](const Typer &t) { return t.name == l.name; }),
             typers_.end());
-        {
+        if (isHidden(l.name)) {
+            hiddenLeft_ = true;
+        }
+        else {
             Event e;
             e.kind = Event::Kind::Leave;
             e.name = l.name;
