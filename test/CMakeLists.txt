@@ -438,6 +438,11 @@ if(BUILD_TESTING)
     target_include_directories(sshconfighosts_test PRIVATE ${PROJECT_SOURCE_DIR}/src/frontend)
     add_test(NAME ssh_config_hosts COMMAND sshconfighosts_test)
 
+    add_executable(fling_test fling_test.cpp)
+    target_link_libraries(fling_test PRIVATE mls_unit_test_main)
+    target_include_directories(fling_test PRIVATE ${PROJECT_SOURCE_DIR}/src/frontend)
+    add_test(NAME fling COMMAND fling_test)
+
     add_executable(punycode_test punycode_test.cpp)
     target_link_libraries(punycode_test PRIVATE mls_unit_test_main)
     target_include_directories(punycode_test PRIVATE ${PROJECT_SOURCE_DIR}/src/frontend)

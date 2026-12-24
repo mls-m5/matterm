@@ -7,6 +7,7 @@
 #include "sdlbackend.h"
 #include "sdlinput.h"
 #include "terminalmodel.h"
+#include "fling.h"
 #include "touchgesture.h"
 #include "vtparser.h"
 #include "windowicon.h"
@@ -289,6 +290,8 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
     const auto modes = [&]() -> const TerminalModes & {
         return parser.modes();
     };
+    Fling fling; // A scroll thrown with the finger goes on after it lifts.
+    const auto seconds = [] { return double(SDL_GetTicks64()) / 1000; };
     const auto send = [&](const std::string &bytes) {
         if (bytes.empty()) {
             return;
@@ -393,6 +396,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
                 switch (action.kind) {
                 case Kind::Scroll:
                     touchScroll(action.amount * rowsPerUnit);
+                    fling.moved(action.amount * rowsPerUnit, seconds());
                     break;
                 case Kind::Tap:
                     // A click for a program that has the mouse; always the
@@ -439,6 +443,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
                     }
                     break;
                 case Kind::Pinch: {
+                    fling.stop();
                     const int size =
                         steppedFontSize(fontSize, int(action.amount));
                     if (size != fontSize) {
@@ -541,13 +546,21 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
             }
             return true;
         }
+        if (event.type == SDL_FINGERDOWN) {
+            fling.stop(); // A touch catches a thrown scroll.
+        }
+        const bool lastFinger = event.type == SDL_FINGERUP && touch.active();
         applyTouch(event.type == SDL_FINGERDOWN ? touch.down(int(id), x, y, now)
                    : event.type == SDL_FINGERMOTION
                        ? touch.move(int(id), x, y, now)
                        : touch.up(int(id), now));
+        if (lastFinger && !touch.active()) {
+            fling.released(seconds()); // Still moving: the scroll goes on.
+        }
         return true;
     };
     Uint64 lastFrame = SDL_GetTicks64();
+    double flungAt = seconds(); // The last step of a thrown scroll.
     Uint64 snapDue = 0; // when to snap the window to whole cells
     while (!quit && host.running()) {
         skipText = false;
@@ -555,8 +568,19 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         if (const auto held = touch.tick(SDL_GetTicks64()); !held.empty()) {
             applyTouch(held);
         }
+        if (fling.active()) {
+            const double now = seconds();
+            touchScroll(fling.step(now - flungAt));
+            flungAt = now;
+        }
+        else {
+            flungAt = seconds();
+        }
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_KEYDOWN || event.type == SDL_TEXTINPUT) {
+                fling.stop(); // Typing: the view follows the program, not a throw.
+            }
             if (touchUi && handleTouch(event)) {
                 continue;
             }
