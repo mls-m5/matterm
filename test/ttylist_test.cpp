@@ -367,8 +367,7 @@ TEST_CASE("The list is drawn with a header, the rows, the mark for in use and "
           "a footer") {
     const ListModel model = threeRows();
     const ::tty::Canvas image = drawn(model, 70, 16);
-    EXPECT_EQ(rowText(image, 0),
-              std::string(" matterm: running terminals, last used first"));
+    EXPECT_EQ(rowText(image, 0), std::string(" matterm: running terminals"));
     EXPECT(rowText(image, 2).find("n New terminal") != std::string::npos);
     EXPECT(rowText(image, 5).find("1 build") != std::string::npos);
     EXPECT(rowText(image, 8).find("2 terminal bbbbbbbb") != std::string::npos);

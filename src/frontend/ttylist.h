@@ -678,13 +678,8 @@ inline void renderList(const ListModel &model, ::tty::Canvas &canvas) {
         fillRow(canvas, 0, kBarFg, kBarBg);
         const int x = put(
             canvas, 1, 0, "matterm: running terminals", kBarFg, kBarBg, true);
-        put(canvas,
-            x,
-            0,
-            model.order() == ListOrder::Recent ? ", last used first"
-                                               : ", by name",
-            kBarFg,
-            kBarBg);
+        if (model.order() == ListOrder::Name) // Last used first goes unsaid.
+            put(canvas, x, 0, ", by name", kBarFg, kBarBg);
     }
     const auto &entries = model.entries();
     const int capacity = listCapacity(rows);
