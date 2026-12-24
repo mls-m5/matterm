@@ -67,8 +67,10 @@ std::string color(const TermCaps &caps, bool background, Rgb c) {
     return {}; // 16 colors: the bubble relies on reverse video instead.
 }
 
-std::size_t hashName(const std::string &name) {
-    std::size_t h = 1469598103934665603ull;
+// 64-bit FNV-1a on every platform (std::size_t is 32 bits in the browser), so
+// a name gets the same colour in the browser and in the terminal.
+std::uint64_t hashName(const std::string &name) {
+    std::uint64_t h = 1469598103934665603ull;
     for (const char ch : name) {
         h = (h ^ static_cast<unsigned char>(ch)) * 1099511628211ull;
     }

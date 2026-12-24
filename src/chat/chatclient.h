@@ -179,7 +179,6 @@ private:
     std::uint32_t bubble_ = 1;
     Millis editedAt_ = 0, draftSentAt_ = -1000000;
     bool lockSent_ = false;
-    bool offline_ = false; // Text typed while not joined, or after a drop.
     std::deque<Bubble> history_;
     std::vector<Typer> typers_;
     struct Delayed {

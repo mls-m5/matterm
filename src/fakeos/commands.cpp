@@ -1502,8 +1502,8 @@ int cmdFortune(World &w, const Args &, CommandIo &io) {
     static const char *quotes[] = {
         "A journey of a thousand miles begins with a single `ls`.",
         "There is no place like 127.0.0.1.",
-        "Programs must be written for people to read, and only incidentally "
-        "for machines to execute.",
+        ("Programs must be written for people to read, and only incidentally "
+         "for machines to execute."),
         "The best way to predict the future is to invent it.",
         "Everything should be made as simple as possible, but no simpler.",
         "Premature optimization is the root of all evil.",

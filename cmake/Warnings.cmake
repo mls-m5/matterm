@@ -18,14 +18,14 @@ if(NOT EMSCRIPTEN AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     if(MATTERM_WARNINGS)
         add_compile_options(
             -Wall -Wextra -Wpedantic -Wunused -Wmisleading-indentation
-            -Wformat=2 -Wformat-security -Wformat-signedness
+            -Wformat=2 -Wformat-security
             -Wshadow -Wvla -Wcast-qual -Wcast-align
             -Wnon-virtual-dtor -Woverloaded-virtual
             -Wnull-dereference -Wdouble-promotion
             -Wimplicit-fallthrough -Wundef
             -Wno-missing-field-initializers)
         if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-            add_compile_options(-Wduplicated-cond -Wduplicated-branches
+            add_compile_options(-Wformat-signedness -Wduplicated-cond -Wduplicated-branches
                 -Wstack-protector
                 -Wformat-overflow=2 -Wformat-truncation=2)
         endif()
