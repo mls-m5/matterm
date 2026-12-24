@@ -428,6 +428,11 @@ if(BUILD_TESTING)
     target_include_directories(touchgesture_test PRIVATE ${PROJECT_SOURCE_DIR}/src/frontend)
     add_test(NAME touch_gesture COMMAND touchgesture_test)
 
+    add_executable(keybar_test keybar_test.cpp)
+    target_link_libraries(keybar_test PRIVATE mls_unit_test_main matterm::vt)
+    target_include_directories(keybar_test PRIVATE ${PROJECT_SOURCE_DIR}/src/frontend)
+    add_test(NAME keybar COMMAND keybar_test)
+
     add_executable(scrollviewport_test
         scrollviewport_test.cpp
     )
