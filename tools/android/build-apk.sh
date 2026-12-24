@@ -117,7 +117,7 @@ for abi in $abis; do
         -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
         -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-$min_sdk \
         -DMATTERM_SDL2_SOURCE="$sdl" -DMATTERM_SDL2_TTF_SOURCE="$deps/SDL2_ttf-2.22.0" \
-        -DMATTERM_FONT_CACHE_DIR="$deps/jetbrains-mono-2.304" >/dev/null
+        >/dev/null
     cmake --build "$out" --target SDL2 matterm-mobile -j"$(nproc 2>/dev/null || echo 4)"
     mkdir -p "$stage/lib/$abi"
     "$strip" -o "$stage/lib/$abi/libSDL2.so" "$out/SDL2/libSDL2.so"

@@ -20,7 +20,8 @@ set(MATTERM_CHAT_URL "" CACHE STRING "Chat server of the demo page (wss://host/p
 if(MATTERM_CHAT_URL AND NOT MATTERM_CHAT_URL MATCHES "^wss?://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._/-]*)?$")
     message(FATAL_ERROR "MATTERM_CHAT_URL must look like wss://host/path: ${MATTERM_CHAT_URL}")
 endif()
-set(MATTERM_FONT "" CACHE FILEPATH "TrueType font bundled into the page")
+set(MATTERM_FONT "${CMAKE_CURRENT_LIST_DIR}/../assets/fonts/JetBrainsMono-Regular.ttf" CACHE FILEPATH
+    "TrueType font bundled into the page")
 if(NOT MATTERM_FONT OR NOT EXISTS "${MATTERM_FONT}")
     message(FATAL_ERROR "Set -DMATTERM_FONT=<path to JetBrainsMono-Regular.ttf>")
 endif()

@@ -36,17 +36,17 @@ cmake --build build
 cmake --install build --prefix /path/to/package
 ```
 
-For offline builds, provide the pinned files named JetBrainsMono-Regular.ttf and
-OFL.txt in one directory; hashes are still verified:
+The fonts are in the repository (assets/fonts: JetBrains Mono v2.304 and Noto Sans Symbols 1 and 2,
+unmodified, with their OFL licenses); the build copies them beside the programs and checks their
+SHA-256, and downloads nothing. MATTERM_FONT_SOURCE_DIR takes the same files from another folder:
 
 ```sh
 cmake -S . -B build -DMATTERM_FONT_SOURCE_DIR=/path/to/pinned-font-assets
 ```
 
-MATTERM_FONT_CACHE_DIR can select a reusable download cache. To opt out entirely,
-configure with -DMATTERM_BUNDLE_FONT=OFF and pass a font path at runtime. Library-only
-builds (both application/demo options OFF) do not download font assets. Tests use
-the pinned downloaded font when TEST_FONT_FILE is empty and applications bundle it.
+To opt out entirely, configure with -DMATTERM_BUNDLE_FONT=OFF and pass a font path at runtime.
+Tests use the bundled font when TEST_FONT_FILE is empty and applications bundle it. The symbol fonts
+are tried for characters JetBrains Mono lacks before the system's fonts (src/render/glyphatlas.cpp).
 
 ## Font Size and Desktop Scaling
 
