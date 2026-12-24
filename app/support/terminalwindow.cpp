@@ -87,6 +87,11 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
     // keys (src/frontend/keybar.h) takes the bottom, three text rows high.
     Keybar keybar;
     TerminalModel barModel(Keybar::count, Keybar::rows, 0);
+    // With the touch interface, scrolled up: a ↓ at the bottom right goes back to the newest
+    // output (drawn as a small reversed terminal, so it shows without telling colours apart).
+    TerminalModel downModel(5, 3, 0);
+    VtParser downParser(downModel);
+    downParser.feed("\x1b[?25l\x1b[7m\x1b[1;1H     \x1b[2;1H  ↓  \x1b[3;1H     \x1b[0m");
     VtParser barParser(barModel);
     struct Areas {
         PixelBox terminal, bar;
@@ -185,12 +190,32 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
             }
         }
     };
+    // Where the ↓ button is (drawable pixels), or an empty box when it is not shown: with the touch
+    // interface while the view is scrolled away from the newest output.
+    const auto downButton = [&]() -> PixelBox {
+        if (!config.touchUi || model.viewport().atTail()) {
+            return {};
+        }
+        const auto area = areas().terminal;
+        const int w = 5 * backend.cellWidth(), h = 3 * backend.cellHeight();
+        const int margin = backend.cellWidth() / 2 + SdlBackend::scrollbarStrip();
+        if (area.w < w + 2 * margin || area.h < h + 2 * margin) {
+            return {};
+        }
+        return {area.x + area.w - w - margin, area.y + area.h - h - margin, w, h};
+    };
     // The terminal, then the extra keys with a line between each.
     const auto draw = [&](const RenderFrame &frame) {
         const auto area = areas();
         backend.setViewport(
             area.terminal.x, area.terminal.y, area.terminal.w, area.terminal.h);
         backend.render(frame);
+        if (const auto down = downButton(); !down.empty()) {
+            backend.setViewport(down.x, down.y, down.w, down.h);
+            auto button = downModel.frame(backend.cellHeight());
+            button.palette = &defaultPalette;
+            backend.render(button);
+        }
         if (const TerminalModel *overlay = host.overlay()) {
             const int width = std::min(area.terminal.w,
                                        int(overlay->columns()) * backend.cellWidth() + backend.cellWidth() / 2);
@@ -344,7 +369,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
     // same gestures in the browser client.
     TouchGesture touch;
     double touchRows = 0; // Scrolled rows not sent yet as keys or wheel steps.
-    std::optional<SDL_FingerID> barFinger, menuFinger, edgeFinger;
+    std::optional<SDL_FingerID> barFinger, menuFinger, edgeFinger, downFinger;
     double edgeX = 0;
     int fingerX = 0, fingerY = 0; // Window units.
     // One finger dragged `rows` text rows (positive: down, like wheel up).
@@ -491,6 +516,22 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         const double scaleX = width > 0 ? double(drawableWidth) / width : 1;
         const double scaleY = height > 0 ? double(drawableHeight) / height : 1;
         const bool onBar = !area.bar.empty() && y * scaleY >= area.bar.y;
+        // The ↓ button: back to the newest output.
+        if (const auto down = downButton(); !down.empty() && !host.overlay() && event.type == SDL_FINGERDOWN &&
+                                            !touch.active() && !barFinger && x * scaleX >= down.x &&
+                                            x * scaleX < down.x + down.w && y * scaleY >= down.y &&
+                                            y * scaleY < down.y + down.h) {
+            downFinger = id;
+            fling.stop();
+            return true;
+        }
+        if (downFinger && *downFinger == id) {
+            if (event.type == SDL_FINGERUP) {
+                downFinger.reset();
+                model.followTail();
+            }
+            return true;
+        }
         // The menu is open: a tap picks in it (or beside it, closing it); nothing else.
         if (host.overlay() && !onBar && !barFinger) {
             if (event.type == SDL_FINGERDOWN && !menuFinger) {
@@ -609,6 +650,18 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
                     send(touchUi ? keybar.text(event.text.text)
                                  : InputEncoder::text(event.text.text, mod.alt));
                 }
+            }
+            else if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT &&
+                     !downButton().empty() && [&] {
+                         const auto down = downButton();
+                         int width = 0, height = 0, drawableWidth = 0, drawableHeight = 0;
+                         SDL_GetWindowSize(window.get(), &width, &height);
+                         SDL_GetRendererOutputSize(SDL_GetRenderer(window.get()), &drawableWidth, &drawableHeight);
+                         const int x = width > 0 ? event.button.x * drawableWidth / width : 0;
+                         const int y = height > 0 ? event.button.y * drawableHeight / height : 0;
+                         return x >= down.x && x < down.x + down.w && y >= down.y && y < down.y + down.h;
+                     }()) {
+                model.followTail(); // The ↓ button, clicked.
             }
             else if (host.overlay() && (event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP ||
                                         event.type == SDL_MOUSEMOTION)) {

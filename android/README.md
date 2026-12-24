@@ -68,7 +68,8 @@ The phone's interface:
   mouse gets the tap as a click.
 - **Drag** one finger: scrolls the history (in full-screen programs: arrow keys or wheel steps, as the
   mouse wheel does on the desktop). Lift it while it still moves and the scroll goes on, slowing
-  down (src/frontend/fling.h); a touch stops it.
+  down (src/frontend/fling.h); a touch stops it. Scrolled up, a ↓ at the bottom right goes back to
+  the newest output.
 - **Long press**, then drag: selects from the word under the finger; lifting the finger copies it.
 - **Pinch**: a bigger or smaller font.
 - **The row of extra keys** at the bottom: Esc, Ctrl, Alt, Tab, the arrows, PgUp and PgDn. Ctrl and Alt
