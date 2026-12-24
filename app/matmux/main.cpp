@@ -22,7 +22,7 @@ void usage(std::ostream &out) {
            "--daemon-stop | --daemon-upgrade | --version]\n"
            "       matmux [--daemon-socket PATH] --new [--name NAME] [-- "
            "COMMAND...]\n"
-           "       matmux [--daemon-socket PATH] --attach\n"
+           "       matmux [--daemon-socket PATH] --attach [NAME] | --last\n"
            "  Without arguments: the list of the terminals in the daemon with "
            "\"New "
            "terminal\" chosen\n"
@@ -37,6 +37,14 @@ void usage(std::ostream &out) {
            "chosen "
            "(Ctrl+B l is the\n"
            "                        list again)\n"
+           "  --attach NAME         open the terminal called NAME at once (the "
+           "most recently used\n"
+           "                        of them; a terminal without a name goes by "
+           "its folder)\n"
+           "  --last                open the most recently used terminal at "
+           "once, also when\n"
+           "                        another client has it (a new terminal when "
+           "none runs)\n"
            "  --daemon-socket PATH  the daemon on this socket (default: the "
            "compatible daemon in\n"
            "                        $XDG_RUNTIME_DIR/matterm)\n"
@@ -86,6 +94,13 @@ int main(int argc, char **argv) {
         }
         if (arg == "--attach") {
             attach = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') {
+                options.attachTo = argv[++i];
+            }
+            continue;
+        }
+        if (arg == "--last") {
+            options.attachLast = true;
             continue;
         }
         if (arg == "--perf-log" && i + 1 < argc) {
@@ -156,7 +171,15 @@ int main(int argc, char **argv) {
     }
     // A name or a command is for a new terminal. Without any mode: the list
     // with New terminal chosen, or a new terminal at once when none runs.
-    if (!attach && !list && !stop && !upgrade && !options.attachNew) {
+    if (options.attachLast &&
+        (attach || list || stop || upgrade || options.attachNew ||
+         !options.attachName.empty() || !options.attachCommand.empty())) {
+        std::cerr << "--last opens a terminal on its own; do not combine it "
+                     "with --attach, --new or a command\n";
+        return 2;
+    }
+    if (!attach && !list && !stop && !upgrade && !options.attachNew &&
+        !options.attachLast) {
         if (options.attachName.empty() && options.attachCommand.empty()) {
             options.attachDefault = true;
         }
@@ -166,8 +189,13 @@ int main(int argc, char **argv) {
     }
     if (attach && (!options.attachName.empty() ||
                    !options.attachCommand.empty() || options.attachNew)) {
-        std::cerr << "--attach lists the terminals; --new, --name and a "
-                     "command start one\n";
+        std::cerr << "--attach opens a terminal or the list; --new, --name "
+                     "and a command start one\n";
+        return 2;
+    }
+    if (attach && (list || stop || upgrade)) {
+        std::cerr << "--attach cannot be combined with --daemon-list, "
+                     "--daemon-stop or --daemon-upgrade\n";
         return 2;
     }
     if (options.attachNew && (list || stop || upgrade)) {

@@ -14,12 +14,14 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace frontend::ttymode {
 
 struct ListEntry {
     std::string id;
+    std::string name;   // Its name given with SetName; empty: none.
     std::string title;  // The terminal's name, else a short form of its id.
     std::string what;   // What runs there: the command, else "shell".
     std::string folder; // The folder it is in (full), empty when unknown.
@@ -28,7 +30,9 @@ struct ListEntry {
     std::optional<std::uint64_t>
         outputAgeMs; // Snapshot age; not a local wall-clock timestamp.
     std::optional<std::int64_t>
-        outputAgeMeasuredAtMs; // Client monotonic receipt time.
+        outputAgeMeasuredAtMs; // Client monotonic receipt time (both ages).
+    std::optional<std::uint64_t>
+        usedAgeMs; // Since a client last left it; 0 while one is attached.
     std::optional<std::string>
         preview;        // Recent output, not a last-command/screen-row claim.
     bool inUse = false; // Another client has it: opening it takes it over.
@@ -69,6 +73,7 @@ inline ListEntry makeListEntry(const mtd::SessionEntry &entry,
     const std::string &name = !entry.name.empty() ? entry.name
                               : info              ? info->name
                                                   : std::string();
+    out.name = name;
     // The leftmost column: an explicit name wins, else the name of the top
     // folder (what the terminal is about), else - when the daemon did not say -
     // a short form of the id.
@@ -115,16 +120,104 @@ enum class ListKey {
     Quit,
     Digit,
     New,
-    End, // x or Delete: end the chosen terminal (after a question).
-    Yes  // y: the answer "end it" while the question is open.
+    End,    // x or Delete: end the chosen terminal (after a question).
+    Yes,    // y: the answer "end it" while the question is open.
+    Rename, // e: give the chosen terminal a name.
+    Sort,   // s: the other order.
 };
 
 struct ListAction {
-    enum class Kind { None, Open, New, Refresh, Quit, End };
+    enum class Kind { None, Open, New, Refresh, Quit, End, Rename };
     Kind kind = Kind::None;
-    std::string id;    // Open, End.
-    std::string title; // End: its name, for the note afterwards.
+    std::string id;    // Open, End, Rename.
+    std::string title; // End, Rename: what it was called, for the note.
+    std::string name;  // Rename: the new name; empty removes it.
 };
+
+// The order of the terminals in the list.
+enum class ListOrder {
+    Recent, // Most recently used first (attached now, then the latest left).
+    Name,   // By the name shown, case ignored.
+};
+
+// When the terminal was last used, as far as the daemon said: the time since a
+// client left it, else (an older daemon) the time since its last output.
+inline std::optional<std::uint64_t> recency(const ListEntry &entry) {
+    return entry.usedAgeMs ? entry.usedAgeMs : entry.outputAgeMs;
+}
+
+// Puts `entries` in `order`. Stable: what cannot be told apart keeps the
+// daemon's order, and terminals the daemon said nothing about come last.
+inline void sortEntries(std::vector<ListEntry> &entries, ListOrder order) {
+    const auto lower = [](const std::string &text) {
+        std::string out = text;
+        for (char &c : out)
+            if (c >= 'A' && c <= 'Z')
+                c = char(c - 'A' + 'a');
+        return out;
+    };
+    std::stable_sort(entries.begin(),
+                     entries.end(),
+                     [&](const ListEntry &a, const ListEntry &b) {
+                         if (order == ListOrder::Name)
+                             return lower(a.title) < lower(b.title);
+                         const auto ra = recency(a), rb = recency(b);
+                         if (ra && rb && *ra != *rb)
+                             return *ra < *rb;
+                         if (ra.has_value() != rb.has_value())
+                             return ra.has_value();
+                         // Both attached now: the one with the newest output.
+                         if (a.outputAgeMs && b.outputAgeMs)
+                             return *a.outputAgeMs < *b.outputAgeMs;
+                         return false;
+                     });
+}
+
+// The terminal `matmux --last` (empty `name`) or `matmux --attach NAME` opens:
+// the most recently used one, of those called `name`. A name given with SetName
+// wins over the folder name a terminal without one is shown with. Never the
+// terminal this program runs in. Null when there is none.
+inline const ListEntry *pickTerminal(const std::vector<ListEntry> &entries,
+                                     const std::string &name) {
+    std::vector<ListEntry> sorted = entries;
+    sortEntries(sorted, ListOrder::Recent);
+    const auto find = [&](auto &&matches) -> const ListEntry * {
+        for (const auto &e : sorted) {
+            if (!e.thisTerminal && matches(e)) {
+                for (const auto &original : entries)
+                    if (original.id == e.id)
+                        return &original;
+            }
+        }
+        return nullptr;
+    };
+    if (name.empty())
+        return find([](const ListEntry &) { return true; });
+    if (const auto *named =
+            find([&](const ListEntry &e) { return e.name == name; }))
+        return named;
+    return find([&](const ListEntry &e) { return e.title == name; });
+}
+
+// The name being typed for a terminal: UTF-8 is kept whole, controls are not
+// typed. At most mtd::kMaxName bytes.
+inline void typeName(std::string &text, std::string_view bytes) {
+    for (const char ch : bytes) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (c < 0x20 || c == 0x7f)
+            continue;
+        if (text.size() >= mtd::kMaxName)
+            break;
+        text += ch;
+    }
+}
+inline void eraseName(std::string &text) {
+    while (!text.empty() &&
+           (static_cast<unsigned char>(text.back()) & 0xc0) == 0x80)
+        text.pop_back(); // Continuation bytes of the last character.
+    if (!text.empty())
+        text.pop_back();
+}
 
 // One line: End "matterm" (vim)? y = end, n/Esc = keep. Names what runs when
 // known, and says when another client has it open.
@@ -148,6 +241,7 @@ public:
     void setEntries(std::vector<ListEntry> entries) {
         const std::string chosen = selected() ? selected()->id : std::string();
         entries_ = std::move(entries);
+        sortEntries(entries_, order_);
         for (auto &entry : entries_) {
             if (entry.outputAgeMs && !entry.outputAgeMeasuredAtMs)
                 entry.outputAgeMeasuredAtMs = nowMs_;
@@ -163,6 +257,14 @@ public:
             }
         }
         confirming_.clear(); // The list changed under the question.
+        if (!naming_.empty()) {
+            const bool still = std::any_of(
+                entries_.begin(), entries_.end(), [&](const ListEntry &e) {
+                    return e.id == naming_;
+                });
+            if (!still)
+                naming_.clear(); // It ended while its name was typed.
+        }
         if (anchor_) {       // A terminal was ended: stay near where it was.
             index_ =
                 entries_.empty()
@@ -195,7 +297,7 @@ public:
     bool hasKnownOutputAge() const {
         return std::any_of(
             entries_.begin(), entries_.end(), [](const ListEntry &e) {
-                return e.outputAgeMs.has_value();
+                return e.outputAgeMs.has_value() || e.usedAgeMs.has_value();
             });
     }
     const std::vector<ListEntry> &entries() const {
@@ -234,6 +336,45 @@ public:
     bool confirming() const {
         return !confirming_.empty();
     }
+    ListOrder order() const {
+        return order_;
+    }
+    // Naming the chosen terminal: the text typed so far, Enter keeps it.
+    bool naming() const {
+        return !naming_.empty();
+    }
+    const std::string &nameText() const {
+        return nameText_;
+    }
+    void nameInput(std::string_view bytes) {
+        typeName(nameText_, bytes);
+    }
+    void nameErase() {
+        eraseName(nameText_);
+    }
+    void nameCancel() {
+        naming_.clear();
+        nameText_.clear();
+    }
+    ListAction nameCommit() {
+        ListAction action;
+        const ListEntry *entry = nullptr;
+        for (const auto &e : entries_)
+            if (e.id == naming_)
+                entry = &e;
+        if (entry && mtd::validTerminalName(nameText_)) {
+            action.kind = ListAction::Kind::Rename;
+            action.id = entry->id;
+            action.title = entry->title;
+            action.name = nameText_;
+        }
+        else if (entry) {
+            message_ = "A name is at most 64 bytes of UTF-8";
+            return action; // Keep typing.
+        }
+        nameCancel();
+        return action;
+    }
 
     ListAction key(ListKey key, int digit = 0, int pageSize = 10) {
         ListAction action;
@@ -250,6 +391,25 @@ public:
             }
             confirming_.clear();
             question_.clear();
+            return action;
+        }
+        if (key == ListKey::Rename) {
+            if (const ListEntry *entry = selected()) {
+                naming_ = entry->id;
+                nameText_ = entry->name;
+                message_.clear();
+            }
+            return action;
+        }
+        if (key == ListKey::Sort) {
+            const std::string chosen =
+                selected() ? selected()->id : std::string();
+            order_ = order_ == ListOrder::Recent ? ListOrder::Name
+                                                 : ListOrder::Recent;
+            sortEntries(entries_, order_);
+            for (std::size_t i = 0; i < entries_.size(); ++i)
+                if (!chosen.empty() && entries_[i].id == chosen)
+                    index_ = i + 1; // The same terminal stays chosen.
             return action;
         }
         if (key == ListKey::End) {
@@ -319,6 +479,8 @@ public:
             action.kind = ListAction::Kind::Quit;
             break;
         case ListKey::End: // Handled above.
+        case ListKey::Rename:
+        case ListKey::Sort:
         case ListKey::Yes:
         case ListKey::None:
             break;
@@ -335,6 +497,9 @@ private:
     std::string message_;
     std::string question_;
     std::string confirming_;            // The id the question is about.
+    ListOrder order_ = ListOrder::Recent;
+    std::string naming_;   // The id whose name is being typed.
+    std::string nameText_; // What is typed.
     std::optional<std::size_t> anchor_; // Where a terminal was ended.
 };
 
@@ -397,6 +562,12 @@ inline ListKey listKeyOf(const InputEvent &event, int &digit) {
             }
             if (c == 'r' || c == 'R') {
                 return ListKey::Refresh;
+            }
+            if (c == 'e' || c == 'E') {
+                return ListKey::Rename;
+            }
+            if (c == 's' || c == 'S') {
+                return ListKey::Sort;
             }
             if (c >= '1' && c <= '9') {
                 digit = c - '0';
@@ -461,6 +632,25 @@ inline std::string outputAge(const ListEntry &entry, std::int64_t now) {
     return "known output " + std::to_string(seconds / 3600) + "h ago";
 }
 
+// "left 5m ago" for a terminal nobody has open; "not attached" when the
+// daemon did not say (older than 1.3.7).
+inline std::string usedAge(const ListEntry &entry, std::int64_t now) {
+    if (!entry.usedAgeMs)
+        return "not attached";
+    const std::uint64_t elapsed =
+        entry.outputAgeMeasuredAtMs && now > *entry.outputAgeMeasuredAtMs
+            ? std::uint64_t(now) - std::uint64_t(*entry.outputAgeMeasuredAtMs)
+            : 0;
+    const auto seconds = (*entry.usedAgeMs + elapsed) / 1000;
+    if (seconds < 60)
+        return "left " + std::to_string(seconds) + "s ago";
+    if (seconds < 3600)
+        return "left " + std::to_string(seconds / 60) + "m ago";
+    if (seconds < 86400)
+        return "left " + std::to_string(seconds / 3600) + "h ago";
+    return "left " + std::to_string(seconds / 86400) + "d ago";
+}
+
 // Metadata previews must already be plain text. Fail closed if the daemon
 // sends controls: merely removing ESC can reveal an OSC/DCS payload. This is
 // validation, not another VT parser; the existing daemon parser supplies text.
@@ -486,7 +676,15 @@ inline void renderList(const ListModel &model, ::tty::Canvas &canvas) {
     }
     if (rows >= 5) {
         fillRow(canvas, 0, kBarFg, kBarBg);
-        put(canvas, 1, 0, "matterm: running terminals", kBarFg, kBarBg, true);
+        const int x = put(
+            canvas, 1, 0, "matterm: running terminals", kBarFg, kBarBg, true);
+        put(canvas,
+            x,
+            0,
+            model.order() == ListOrder::Recent ? ", last used first"
+                                               : ", by name",
+            kBarFg,
+            kBarBg);
     }
     const auto &entries = model.entries();
     const int capacity = listCapacity(rows);
@@ -536,8 +734,8 @@ inline void renderList(const ListModel &model, ::tty::Canvas &canvas) {
                                             : "shell foreground";
                 const std::string metadata =
                     " | " + foreground + " | " +
-                    (entry.inUse ? "attached" : "not attached") + " | " +
-                    outputAge(entry, model.nowMs());
+                    (entry.inUse ? std::string("attached") : usedAge(entry, model.nowMs())) +
+                    " | " + outputAge(entry, model.nowMs());
                 // Metadata is bounded ASCII. Reserve its complete width before
                 // clipping a potentially long/wide folder at standard sizes.
                 x = put(canvas,
@@ -581,6 +779,18 @@ inline void renderList(const ListModel &model, ::tty::Canvas &canvas) {
     if (rows >= 5 && !model.message().empty()) {
         put(canvas, 1, rows - 2, model.message(), kWarn);
     }
+    if (model.naming()) {
+        const int note = rows >= 4 ? rows - 2 : rows - 1;
+        fillRow(canvas, note, kBarFg, kWarn);
+        const int x = put(canvas, 0, note, "> Name: ", kBarFg, kWarn, true);
+        const int end = put(canvas, x, note, model.nameText(), kBarFg, kWarn);
+        put(canvas,
+            end,
+            note,
+            "_  Enter = keep, Esc = cancel, empty = no name",
+            kBarFg,
+            kWarn);
+    }
     if (model.confirming()) {
         const int note = rows >= 4 ? rows - 2 : rows - 1;
         fillRow(canvas, note, kBarFg, kWarn);
@@ -589,12 +799,21 @@ inline void renderList(const ListModel &model, ::tty::Canvas &canvas) {
     }
     if (rows >= 4) {
         fillRow(canvas, rows - 1, kBarFg, kBarBg);
-        put(canvas,
-            1,
-            rows - 1,
-            "Up/Down choose  Enter open  n new  x end  r refresh  q quit",
-            kBarFg,
-            kBarBg);
+        // The longest that fits: a phone in portrait has about 45 columns.
+        static const char *const footers[] = {
+            "Up/Down choose  Enter open  n new  e name  x end  s sort  r refresh  q quit",
+            "Enter open  n new  e name  x end  s sort  r refresh  q quit",
+            "Enter open n new e name x end s sort q quit",
+            "Enter n e x s r q",
+        };
+        const char *footer = footers[3];
+        for (const char *candidate : footers) {
+            if (int(std::string(candidate).size()) + 1 <= columns) {
+                footer = candidate;
+                break;
+            }
+        }
+        put(canvas, 1, rows - 1, footer, kBarFg, kBarBg);
     }
 }
 

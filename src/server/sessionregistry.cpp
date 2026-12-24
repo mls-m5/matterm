@@ -474,7 +474,8 @@ std::optional<SessionRegistry::OutputState> SessionRegistry::outputState(
     const auto &e = *found->second;
     return OutputState{{id, e.attached, e.shared, e.ring.end(), e.name},
                        e.ring.oldest(),
-                       e.ring.newestTime()};
+                       e.ring.newestTime(),
+                       e.detachedAt};
 }
 std::optional<std::string> SessionRegistry::readOutput(
     const std::string &id, std::uint64_t offset, std::size_t limit) const {

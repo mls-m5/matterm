@@ -69,6 +69,7 @@ public:
         Info info;
         std::uint64_t oldest = 0;
         std::optional<protocol::Time> newestOutput;
+        protocol::Time detachedAt{}; // When a client last left (or it started).
     };
     static constexpr std::size_t kMaxOutputRead = 16u << 10;
     std::optional<OutputState> outputState(const std::string &id) const;

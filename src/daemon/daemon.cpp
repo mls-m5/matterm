@@ -413,6 +413,13 @@ private:
                                           : std::uint64_t(now.count()) -
                                                 std::uint64_t(then.count());
                 }
+                if (m.includeUsedAge) {
+                    const auto then = output->detachedAt;
+                    row.usedAgeMs = output->info.attached || now <= then
+                                        ? 0
+                                        : std::uint64_t(now.count()) -
+                                              std::uint64_t(then.count());
+                }
                 if (m.includePreview) {
                     row.preview = d_.previews.get(
                         id,

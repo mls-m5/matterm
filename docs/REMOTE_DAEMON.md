@@ -265,7 +265,18 @@ ssh -t you@your-computer matterm --attach-tty --new --name work -- htop
 terminal** chosen (Enter starts a terminal with your shell; when no terminal runs at all it starts one at
 once, no pointless list), `matmux --attach` is the same list with the first terminal chosen,
 `matmux --new [--name N] [-- COMMAND]` starts one directly as above; `-t` is needed so that a terminal is
-allocated.) Together with the daemon this is a small tmux: start a terminal, leave it running, come
+allocated.)
+
+The list puts the most recently used terminal first (`s` sorts by name instead), `e` gives the chosen terminal a
+name, `x` ends it. Two ways skip the list:
+
+```sh
+ssh -t you@your-computer matmux --last        # the terminal you used last, also when an old connection still has it
+ssh -t you@your-computer matmux --attach work # the terminal called work (a terminal without a name goes by its folder)
+```
+
+`--last` is the one for a phone that went to sleep: the old ssh connection may still hold the terminal, and
+`--last` takes it over. When nothing runs it starts a terminal; an unknown name shows the list with a note. Together with the daemon this is a small tmux: start a terminal, leave it running, come
 back to it later.
 
 ### matmux passes the output through (2026-11-23)

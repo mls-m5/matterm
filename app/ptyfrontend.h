@@ -40,6 +40,11 @@ struct DaemonOptions {
     bool attachNew = false;
     std::string attachName;
     std::vector<std::string> attachCommand;
+    // matmux --last / --attach NAME: open the most recently used terminal (of
+    // those called NAME) at once, skipping the list. Nothing to open: --last
+    // starts a terminal, a name shows the list with a note.
+    bool attachLast = false;
+    std::string attachTo;
     bool layoutSmoke = false; // --pty-layout-smoke-test (hidden): Detach tab,
                               // then Attach tab... is offered
     int serverReadyFd =

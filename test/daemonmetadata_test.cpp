@@ -86,6 +86,21 @@ TEST_CASE("Details fetch uses retained output without attachment or takeover") {
         EXPECT(reply && std::holds_alternative<mtd::SessionDetails>(*reply));
     }
     EXPECT(!attached.eof);
+    // When it was last used (1.3.7): only when asked, 0 while attached.
+    {
+        mtd::GetSessionDetails used{{id}, false};
+        used.includeUsedAge = true;
+        EXPECT(ctl->sendControl(used));
+        const auto reply = ctl->controlReply();
+        EXPECT(reply && std::holds_alternative<mtd::SessionDetails>(*reply));
+        EXPECT(std::get<mtd::SessionDetails>(*reply).rows.front().usedAgeMs ==
+               0u);
+        EXPECT(ctl->sendControl(mtd::GetSessionDetails{{id}, false}));
+        const auto plain = ctl->controlReply();
+        EXPECT(plain && !std::get<mtd::SessionDetails>(*plain)
+                             .rows.front()
+                             .usedAgeMs);
+    }
     EXPECT(attached.send(protocol::Ping{99}));
     const auto pong = attached.server();
     EXPECT(pong && std::holds_alternative<protocol::Pong>(*pong));
@@ -94,6 +109,42 @@ TEST_CASE("Details fetch uses retained output without attachment or takeover") {
     EXPECT(web->sendControl(mtd::GetSessionDetails{{id}, true}));
     const auto denied = web->controlReply();
     EXPECT(denied && std::holds_alternative<mtd::ControlError>(*denied));
+}
+TEST_CASE("A terminal that was left reports how long ago, growing") {
+    Running r;
+    EXPECT(r.started);
+    auto ctl = controlClient(r.path);
+    EXPECT(ctl != nullptr);
+    EXPECT(ctl->sendControl(mtd::CreateTerminal{
+        "", 80, 24, {"/bin/sh", "-c", "exec sleep 30"}, "left"}));
+    const auto created = ctl->controlReply();
+    EXPECT(created.has_value());
+    const auto id = std::get<mtd::SessionCreated>(*created).id;
+    const auto usedAge = [&]() -> std::optional<std::uint64_t> {
+        mtd::GetSessionDetails ask{{id}, false};
+        ask.includeUsedAge = true;
+        if (!ctl->sendControl(ask))
+            return std::nullopt;
+        const auto reply = ctl->controlReply();
+        if (!reply || !std::holds_alternative<mtd::SessionDetails>(*reply))
+            return std::nullopt;
+        const auto &rows = std::get<mtd::SessionDetails>(*reply).rows;
+        return rows.empty() ? std::nullopt : rows.front().usedAgeMs;
+    };
+    {
+        DaemonClient attached(r.path);
+        EXPECT(attach(attached, id).has_value());
+        EXPECT(usedAge() == 0u);
+    } // Leaves.
+    std::optional<std::uint64_t> first;
+    for (int i = 0; i < 200 && !(first && *first > 0); ++i) {
+        std::this_thread::sleep_for(10ms);
+        first = usedAge();
+    }
+    EXPECT(first && *first > 0);
+    std::this_thread::sleep_for(60ms);
+    const auto later = usedAge();
+    EXPECT(later && first && *later >= *first + 50);
 }
 TEST_CASE("Unavailable older daemon and disappeared ids have bounded "
           "compatible responses") {

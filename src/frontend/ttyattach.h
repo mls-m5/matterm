@@ -115,6 +115,16 @@ public:
                                int columns,
                                int rows,
                                std::string &error) = 0;
+    // Names the terminal (empty: no name). False with `error` set when it
+    // cannot.
+    virtual bool rename(const std::string &id,
+                        const std::string &name,
+                        std::string &error) {
+        (void)id;
+        (void)name;
+        error = "Naming is not supported here";
+        return false;
+    }
 };
 
 class AttachTty {
@@ -141,6 +151,8 @@ public:
                                                        // to run to come back.
         std::string ownSession; // The terminal this program runs in
                                 // (MATTERM_SESSION): never attached.
+        std::string openId;     // A terminal to open at once (--last,
+        std::string openTitle;  // --attach NAME) instead of the list.
     };
 
     // What the list chose when it was started with listOnly.
@@ -169,6 +181,9 @@ public:
         }
         if (options_.startNew) {
             createAndOpen(options_.newTerminal, "new terminal");
+        }
+        else if (!options_.openId.empty()) {
+            open(options_.openId, options_.openTitle);
         }
         dirty_ = true;
         draw();
@@ -383,7 +398,72 @@ private:
         return false;
     }
 
+    // While a name is typed the keys are text, not list commands.
+    void nameEvent(const InputEvent &event) {
+        using K = InputEncoder::Key;
+        dirty_ = true;
+        ListAction action;
+        switch (event.kind) {
+        case InputEvent::Kind::Key:
+            if (event.key == K::Enter)
+                action = list_.nameCommit();
+            else if (event.key == K::Escape)
+                list_.nameCancel();
+            else if (event.key == K::Backspace)
+                list_.nameErase();
+            break;
+        case InputEvent::Kind::Bytes:
+            for (const char c : event.text) {
+                if (c == 0x7f || c == 0x08) {
+                    list_.nameErase();
+                }
+                else if (c == '\r' || c == '\n') {
+                    action = list_.nameCommit();
+                    break;
+                }
+                else if (c == 0x03 || c == 0x1b) {
+                    list_.nameCancel();
+                    break;
+                }
+                else {
+                    list_.nameInput(std::string_view(&c, 1));
+                }
+            }
+            break;
+        case InputEvent::Kind::Paste:
+            list_.nameInput(event.text);
+            break;
+        case InputEvent::Kind::Leave:
+            list_.nameCancel();
+            break;
+        case InputEvent::Kind::Mouse:
+        case InputEvent::Kind::Prefix:
+            break;
+        }
+        if (action.kind == ListAction::Kind::Rename)
+            renameTerminal(action);
+    }
+
+    void renameTerminal(const ListAction &action) {
+        std::string error;
+        if (source_.rename(action.id, action.name, error)) {
+            refresh();
+            list_.setMessage(action.name.empty()
+                                 ? "\"" + action.title + "\" has no name now"
+                                 : "\"" + action.title + "\" is called \"" +
+                                       action.name + "\" now");
+        }
+        else {
+            list_.setMessage(error.empty() ? "The terminal could not be named"
+                                           : error);
+        }
+    }
+
     void listEvent(const InputEvent &event) {
+        if (list_.naming()) {
+            nameEvent(event);
+            return;
+        }
         if (eachKeystroke(event, [&](const InputEvent &single) {
                 if (!pane_) {
                     listEvent(single);
@@ -405,6 +485,9 @@ private:
             break;
         case ListAction::Kind::Refresh:
             refresh();
+            break;
+        case ListAction::Kind::Rename:
+            renameTerminal(action);
             break;
         case ListAction::Kind::End: {
             std::string error;

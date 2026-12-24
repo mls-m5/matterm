@@ -611,6 +611,16 @@ request is accepted, not when the process has left: the session leaves the list 
 like for `CreateTerminal`. An older daemon answers `BadMessage` and closes; `frontend::endSession` turns that into
 "this daemon is older than 1.3.4 and cannot end a terminal from the list".
 
+**Control version 1.3.5 (additive): `GetSessionDetails`, and 1.3.7: when a terminal was last used.**
+`GetSessionDetails` (0x4c): `u8 count, u8 want, count x string id` (1..16 ids) → `SessionDetails` (0xcb); the
+rows and their presence flags are in `src/daemon/control.h` and docs/handover/features/agent2-matmux-metadata.md.
+`want` bit 0 asks for the preview; bit 1 (1.3.7) asks for `usedAgeMs`, the time since a client last left the terminal
+(0 while one is attached; since it started when nobody ever attached). A row carries it with presence flag `0x10`,
+as a `u64` after `outputAgeMs`. Both sides keep to their own version: a client sets bit 1 only for a daemon of 1.3.7
+or later (an older one refuses the request), and the daemon sets flag `0x10` only when asked (an older client refuses
+rows with an unknown flag). The terminal list sorts by it (most recently used first) and `matmux --last` opens the
+first one; with an older daemon both fall back to the age of the last output.
+
 **Control version 1.3.6 (additive, frozen type): `HandOver`.** A newer daemon takes the terminals of a
 running one over without ending their programs (docs/tasks/daemon-handover.md). `HandOver` (0x4d):
 `u16 minVersion, u16 maxVersion` (the handover versions the asker reads) → `HandOverReady` (0xcc): `u16 version`,

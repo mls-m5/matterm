@@ -362,8 +362,14 @@ inline const std::vector<Program> &programs() {
               "",
               Value::None,
               "",
-              "The list of the terminals in the daemon, first terminal chosen "
-              "(without arguments: New terminal chosen)",
+              "The list of the terminals in the daemon, first terminal chosen; "
+              "with a NAME after it: that terminal at once",
+              false},
+             {"--last",
+              "",
+              Value::None,
+              "",
+              "Open the most recently used terminal at once (a new one when none runs)",
               false},
              {"--perf-log",
               "",

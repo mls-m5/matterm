@@ -27,8 +27,8 @@ constexpr std::uint16_t kControlVersion = 3;
 constexpr std::uint16_t kControlFormat = 1;
 constexpr std::uint16_t kControlBreaking = kControlVersion;
 constexpr std::uint16_t kControlAdditive =
-    6; // 2: activity; 3: create terminal; 4: end session; 5: bounded details;
-       // 6: handover.
+    7; // 2: activity; 3: create terminal; 4: end session; 5: bounded details;
+       // 6: handover; 7: when a terminal was last used (details).
 constexpr std::size_t kMaxName = 64;
 constexpr std::size_t kMaxListed = 256;
 constexpr std::size_t kMaxPath = 4096;
@@ -97,6 +97,10 @@ struct GetSessionInfo { std::string id; };
 struct GetSessionDetails {
     std::vector<std::string> ids;
     bool includePreview = false;
+    // Additive 1.3.7: rows carry usedAgeMs. Sent only to a daemon of 1.3.7 or
+    // later (an older one refuses the request), and a daemon sets the field
+    // only when asked (an older client refuses rows that carry it).
+    bool includeUsedAge = false;
 };
 // Asks the daemon to hand its terminals over to the asking daemon
 // (docs/tasks/daemon-handover.md): the handover versions the asker reads. Part
@@ -160,6 +164,9 @@ struct SessionDetail {
     std::optional<bool> foregroundBusy;
     // Time since the daemon read the latest retained PTY output; never replay.
     std::optional<std::uint64_t> outputAgeMs;
+    // Time since a client last left the terminal; 0 while one is attached
+    // (since it was started, when nobody ever attached). Only when asked.
+    std::optional<std::uint64_t> usedAgeMs;
     // null = unavailable, present empty = known empty. Decoded output fragment,
     // NOT the last command, visible screen row or a secrecy filter.
     std::optional<std::string> preview;

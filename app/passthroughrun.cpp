@@ -330,15 +330,20 @@ void say(const std::string &line) {
 
 int runPassthroughMode(const DaemonOptions &daemon,
                        attachimpl::DaemonSource &source,
-                       const std::string &own) {
+                       const std::string &own,
+                       const std::string &startId,
+                       const std::string &startTitle,
+                       const std::string &startMessage) {
     enum class Next { List, New, Attach };
-    Next next = daemon.attachNew ? Next::New : Next::List;
+    Next next = daemon.attachNew      ? Next::New
+                : !startId.empty() ? Next::Attach
+                                   : Next::List;
     bool firstNew =
         daemon.attachNew; // The client ends with the program, as with --new.
     frontend::ttymode::NewTerminal request;
     request.name = daemon.attachName;
     request.command = daemon.attachCommand;
-    std::string id, title, message;
+    std::string id = startId, title = startTitle, message = startMessage;
     bool hinted = false;
     bool fresh = false; // The terminal was just made by this client.
     frontend::ClientPerf perfLog(daemon.perfLog, "matmux-passthrough");

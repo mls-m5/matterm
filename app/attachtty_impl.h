@@ -321,6 +321,23 @@ public:
         return *id;
     }
 
+    bool rename(const std::string &id,
+                const std::string &name,
+                std::string &error) override {
+        std::string why;
+        const auto reply = askDaemon(socket_, mtd::SetName{id, name}, why, 2000);
+        if (reply && std::holds_alternative<mtd::SessionList>(*reply))
+            return true;
+        if (const auto *refused =
+                reply ? std::get_if<mtd::ControlError>(&*reply) : nullptr)
+            error = refused->code == mtd::ControlErrorCode::UnknownSession
+                        ? "That terminal is gone"
+                        : "The daemon would not name it: " + refused->reason;
+        else
+            error = daemonProblem(why);
+        return false;
+    }
+
 private:
     std::string daemonProblem(const std::string &why) const {
         if (why.find("No such file") != std::string::npos ||
@@ -347,6 +364,11 @@ private:
 
 // The passthrough mode (passthroughrun.cpp): matmux's default way to show a
 // terminal.
+// `startId`: a terminal to show at once (--last, --attach NAME) instead of the
+// list; `startMessage`: a line under the list when it is shown first.
 int runPassthroughMode(const DaemonOptions &daemon,
                        attachimpl::DaemonSource &source,
-                       const std::string &own);
+                       const std::string &own,
+                       const std::string &startId = {},
+                       const std::string &startTitle = {},
+                       const std::string &startMessage = {});

@@ -198,7 +198,7 @@ bool write(std::string &o, const GetSessionDetails &m) {
         return false;
     put8(o, tGetSessionDetails);
     put8(o, std::uint8_t(m.ids.size()));
-    put8(o, m.includePreview ? 1 : 0);
+    put8(o, std::uint8_t((m.includePreview ? 1 : 0) | (m.includeUsedAge ? 2 : 0)));
     for (std::size_t i = 0; i < m.ids.size(); ++i) {
         if (!validDetailId(m.ids[i]) ||
             std::find(m.ids.begin(),
@@ -228,7 +228,8 @@ bool write(std::string &o, const SessionDetails &m) {
         const auto flags =
             std::uint8_t((row.foregroundBusy ? 1 : 0) |
                          (row.foregroundBusy.value_or(false) ? 2 : 0) |
-                         (row.outputAgeMs ? 4 : 0) | (row.preview ? 8 : 0));
+                         (row.outputAgeMs ? 4 : 0) | (row.preview ? 8 : 0) |
+                         (row.usedAgeMs ? 16 : 0));
         put8(o, flags);
         if (!putString(o, row.name, kMaxName) ||
             !putString(o, row.cwd, kMaxPath))
@@ -239,6 +240,8 @@ bool write(std::string &o, const SessionDetails &m) {
                 return false;
         if (row.outputAgeMs)
             put64(o, *row.outputAgeMs);
+        if (row.usedAgeMs)
+            put64(o, *row.usedAgeMs);
         if (row.preview && (!validPreviewText(*row.preview) ||
                             !putString(o, *row.preview, kMaxPreviewBytes)))
             return false;
@@ -399,10 +402,12 @@ std::optional<ControlRequest> decodeRequest(std::string_view bytes) {
     }
     case tGetSessionDetails: {
         GetSessionDetails m;
-        std::uint8_t count;
+        std::uint8_t count, want;
         if (!r.get(count) || count == 0 || count > kMaxDetailIds ||
-            !r.getBool(m.includePreview))
+            !r.get(want) || want > 3)
             return std::nullopt;
+        m.includePreview = (want & 1u) != 0;
+        m.includeUsedAge = (want & 2u) != 0;
         for (std::uint8_t i = 0; i < count; ++i) {
             std::string id;
             if (!r.get(id, 32) || !validDetailId(id) ||
@@ -507,7 +512,7 @@ std::optional<ControlReply> decodeReply(std::string_view bytes) {
             SessionDetail row;
             std::uint8_t flags, argc;
             if (!r.get(row.id, 32) || !validDetailId(row.id) || !r.get(flags) ||
-                (flags & ~15u) || ((flags & 2u) && !(flags & 1u)) ||
+                (flags & ~31u) || ((flags & 2u) && !(flags & 1u)) ||
                 !r.get(row.name, kMaxName) || !validTerminalName(row.name) ||
                 !r.get(row.cwd, kMaxPath) || !r.get(argc) ||
                 argc > kMaxArguments)
@@ -530,6 +535,12 @@ std::optional<ControlReply> decodeReply(std::string_view bytes) {
                 if (!r.get(age))
                     return std::nullopt;
                 row.outputAgeMs = age;
+            }
+            if (flags & 16u) {
+                std::uint64_t age;
+                if (!r.get(age))
+                    return std::nullopt;
+                row.usedAgeMs = age;
             }
             if (flags & 8u) {
                 std::string text;

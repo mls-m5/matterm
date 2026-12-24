@@ -32,6 +32,7 @@ inline ListEntry detailedListEntry(const mtd::SessionEntry &listed,
     else if (*detail.foregroundBusy && detail.command.empty())
         entry.what = "program unknown";
     entry.outputAgeMs = detail.outputAgeMs;
+    entry.usedAgeMs = detail.usedAgeMs;
     if (includePreview && detail.preview &&
         mtd::validPreviewText(*detail.preview)) {
         entry.preview = detail.preview;
@@ -81,6 +82,7 @@ inline std::vector<ListEntry> readListMetadata(
             break;
         mtd::GetSessionDetails request;
         request.includePreview = includePreview;
+        request.includeUsedAge = version.additive >= 7; // Older: refused.
         for (std::size_t i = offset;
              i < listed.size() && request.ids.size() < mtd::kMaxDetailIds;
              ++i) {
@@ -118,7 +120,7 @@ inline std::vector<ListEntry> readListMetadata(
                 offset + std::size_t(found - request.ids.begin());
             result[index] =
                 detailedListEntry(listed[index], row, own, includePreview);
-            if (result[index].outputAgeMs)
+            if (result[index].outputAgeMs || result[index].usedAgeMs)
                 result[index].outputAgeMeasuredAtMs = measuredAt;
         }
         offset +=

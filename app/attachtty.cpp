@@ -37,7 +37,8 @@ int runAttachTty(const DaemonOptions &daemonIn) {
     // A daemon of an incompatible version is refused, or a new one offered next
     // to it.
     if (const auto error =
-            selectDaemon(daemon, tunnel != nullptr, daemon.attachNew || daemon.attachDefault);
+            selectDaemon(daemon, tunnel != nullptr,
+                         daemon.attachNew || daemon.attachDefault || daemon.attachLast);
         !error.empty()) {
         std::cerr << "matterm: " << error << "\n";
         return 1;
@@ -61,8 +62,28 @@ int runAttachTty(const DaemonOptions &daemonIn) {
             daemon.attachNew = true;
         }
     }
+    // --last / --attach NAME: the terminal to show at once.
+    std::string startId, startTitle, startMessage;
+    if (daemon.attachLast || !daemon.attachTo.empty()) {
+        std::string error;
+        const auto entries = source.list(error);
+        if (!error.empty()) {
+            std::cerr << "matterm: " << error << "\n";
+            return 1;
+        }
+        if (const auto *found = frontend::ttymode::pickTerminal(entries, daemon.attachTo)) {
+            startId = found->id;
+            startTitle = found->title;
+        }
+        else if (daemon.attachLast) {
+            daemon.attachNew = true; // Nothing to come back to: a new terminal.
+        }
+        else {
+            startMessage = "No terminal is called \"" + daemon.attachTo + "\"";
+        }
+    }
     if (!daemon.rendered) {
-        return runPassthroughMode(daemon, source, own);
+        return runPassthroughMode(daemon, source, own, startId, startTitle, startMessage);
     }
     (void)::signal(SIGPIPE, SIG_IGN); // A write to a gone terminal is an error
                                       // return, not a signal.
@@ -81,6 +102,10 @@ int runAttachTty(const DaemonOptions &daemonIn) {
     options.exitWhenEnded = daemon.attachNew;
     options.newTerminal.name = daemon.attachName;
     options.newTerminal.command = daemon.attachCommand;
+    options.openId = startId;
+    options.openTitle = startTitle;
+    if (!startMessage.empty())
+        options.initialMessage = startMessage;
     AttachTty mode(host, source, options);
     mode.start(steadyMs());
     std::int64_t lastInput = steadyMs();

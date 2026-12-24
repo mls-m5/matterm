@@ -62,6 +62,25 @@ ListModel threeRows() {
 }
 } // namespace
 
+namespace {
+ListEntry aged(const std::string &id,
+               const std::string &name,
+               std::optional<std::uint64_t> used,
+               std::optional<std::uint64_t> output = std::nullopt,
+               bool attached = false) {
+    ListEntry e = makeListEntry(entry(id, attached, name), nullptr);
+    e.usedAgeMs = used;
+    e.outputAgeMs = output;
+    return e;
+}
+std::string order(const ListModel &model) {
+    std::string out;
+    for (const auto &e : model.entries())
+        out += e.title + " ";
+    return out;
+}
+} // namespace
+
 TEST_SUIT_BEGIN(TtyList)
 
 TEST_CASE("A row says the name, what runs and whether another client has it") {
@@ -348,7 +367,8 @@ TEST_CASE("The list is drawn with a header, the rows, the mark for in use and "
           "a footer") {
     const ListModel model = threeRows();
     const ::tty::Canvas image = drawn(model, 70, 16);
-    EXPECT_EQ(rowText(image, 0), std::string(" matterm: running terminals"));
+    EXPECT_EQ(rowText(image, 0),
+              std::string(" matterm: running terminals, last used first"));
     EXPECT(rowText(image, 2).find("n New terminal") != std::string::npos);
     EXPECT(rowText(image, 5).find("1 build") != std::string::npos);
     EXPECT(rowText(image, 8).find("2 terminal bbbbbbbb") != std::string::npos);
@@ -762,6 +782,181 @@ TEST_CASE("Local output sample age saturates instead of wrapping and clamps a "
     EXPECT_EQ(*knownOutputAgeMs(e, 500), *e.outputAgeMs);
     e.outputAgeMs.reset();
     EXPECT(!knownOutputAgeMs(e, 31000));
+}
+
+TEST_CASE("The list puts the most recently used terminal first and unknown "
+          "ones last") {
+    ListModel model;
+    model.setEntries({aged("aaaaaaaa11", "old", 600000),
+                      aged("bbbbbbbb22", "unknown", std::nullopt),
+                      aged("cccccccc33", "open", 0, 5000, true),
+                      aged("dddddddd44", "recent", 1000),
+                      aged("eeeeeeee55", "busy", 0, 10, true)});
+    // Both attached now: the newest output first.
+    EXPECT_EQ(order(model), std::string("busy open recent old unknown "));
+}
+
+TEST_CASE("An older daemon without the last-used age sorts by its output age") {
+    ListModel model;
+    model.setEntries({aged("aaaaaaaa11", "quiet", std::nullopt, 90000),
+                      aged("bbbbbbbb22", "chatty", std::nullopt, 10)});
+    EXPECT_EQ(order(model), std::string("chatty quiet "));
+}
+
+TEST_CASE("s sorts by name and back, and the chosen terminal stays chosen") {
+    ListModel model;
+    model.setEntries({aged("aaaaaaaa11", "zeta", 10),
+                      aged("bbbbbbbb22", "Alpha", 20),
+                      aged("cccccccc33", "mid", 30)});
+    EXPECT_EQ(order(model), std::string("zeta Alpha mid "));
+    model.key(ListKey::Digit, 3); // mid
+    model.key(ListKey::Sort);
+    EXPECT(model.order() == ListOrder::Name);
+    EXPECT_EQ(order(model), std::string("Alpha mid zeta "));
+    EXPECT_EQ(model.selected()->title, std::string("mid"));
+    EXPECT(rowText(drawn(model, 70, 16), 0).find("by name") != std::string::npos);
+    model.key(ListKey::Sort);
+    EXPECT_EQ(order(model), std::string("zeta Alpha mid "));
+    EXPECT_EQ(model.selected()->title, std::string("mid"));
+    // A refresh keeps the order that was chosen.
+    model.key(ListKey::Sort);
+    model.setEntries({aged("aaaaaaaa11", "zeta", 10),
+                      aged("bbbbbbbb22", "Alpha", 20)});
+    EXPECT_EQ(order(model), std::string("Alpha zeta "));
+    int digit = 0;
+    InputEvent s;
+    s.text = "s";
+    EXPECT(listKeyOf(s, digit) == ListKey::Sort);
+    s.text = "e";
+    EXPECT(listKeyOf(s, digit) == ListKey::Rename);
+}
+
+TEST_CASE("--last picks the most recently used terminal, never this one") {
+    std::vector<ListEntry> entries = {aged("aaaaaaaa11", "old", 50000),
+                                      aged("bbbbbbbb22", "here", 0, 0, true),
+                                      aged("cccccccc33", "phone", 0, 900, true)};
+    entries[1].thisTerminal = true;
+    const ListEntry *found = pickTerminal(entries, "");
+    EXPECT(found != nullptr);
+    EXPECT_EQ(found->id, std::string("cccccccc33")); // In use elsewhere: taken over.
+    EXPECT(pickTerminal({entries[1]}, "") == nullptr);
+    EXPECT(pickTerminal({}, "") == nullptr);
+}
+
+TEST_CASE("--attach NAME prefers a given name over a folder name, then the "
+          "most recent") {
+    mtd::SessionInfo folder = info("/home/u/work");
+    std::vector<ListEntry> entries = {
+        makeListEntry(entry("aaaaaaaa11"), &folder), // Shown as "work".
+        aged("bbbbbbbb22", "work", 90000),
+        aged("cccccccc33", "work", 1000),
+        aged("dddddddd44", "other", 0, 0, true)};
+    entries[0].usedAgeMs = 0;
+    const ListEntry *named = pickTerminal(entries, "work");
+    EXPECT(named != nullptr);
+    EXPECT_EQ(named->id, std::string("cccccccc33"));
+    entries.erase(entries.begin() + 1, entries.begin() + 3);
+    const ListEntry *byFolder = pickTerminal(entries, "work");
+    EXPECT(byFolder != nullptr);
+    EXPECT_EQ(byFolder->id, std::string("aaaaaaaa11"));
+    EXPECT(pickTerminal(entries, "nothing") == nullptr);
+    EXPECT(pickTerminal(entries, "Work") == nullptr); // Exact, case counts.
+}
+
+TEST_CASE("e names the chosen terminal: typed text, UTF-8 backspace, Enter "
+          "keeps it") {
+    ListModel model;
+    model.setEntries({aged("aaaaaaaa11", "build", 10)});
+    model.key(ListKey::Digit, 1);
+    EXPECT(model.key(ListKey::Rename).kind == ListAction::Kind::None);
+    EXPECT(model.naming());
+    EXPECT_EQ(model.nameText(), std::string("build")); // Starts from the old name.
+    for (int i = 0; i < 5; ++i)
+        model.nameErase();
+    model.nameInput("r\xc3\xa4knare\x1b[A");
+    EXPECT_EQ(model.nameText(), std::string("r\xc3\xa4knare[A")); // No controls.
+    model.nameErase();
+    model.nameErase();
+    model.nameErase();
+    model.nameErase();
+    model.nameErase();
+    model.nameErase();
+    model.nameErase();
+    model.nameErase(); // The two bytes of the "a with dots" go together.
+    EXPECT_EQ(model.nameText(), std::string("r"));
+    model.nameInput("x");
+    const auto image = drawn(model, 70, 16);
+    EXPECT(rowText(image, 14).find("> Name: rx_") != std::string::npos);
+    const ListAction action = model.nameCommit();
+    EXPECT(action.kind == ListAction::Kind::Rename);
+    EXPECT_EQ(action.id, std::string("aaaaaaaa11"));
+    EXPECT_EQ(action.title, std::string("build"));
+    EXPECT_EQ(action.name, std::string("rx"));
+    EXPECT(!model.naming());
+}
+
+TEST_CASE("Naming: Esc cancels, an empty name removes it, too long is "
+          "refused, the New row has none") {
+    ListModel model;
+    model.setEntries({aged("aaaaaaaa11", "build", 10)});
+    model.key(ListKey::First);
+    model.key(ListKey::Rename);
+    EXPECT(!model.naming()); // "New terminal" has no name to change.
+    model.key(ListKey::Digit, 1);
+    model.key(ListKey::Rename);
+    model.nameCancel();
+    EXPECT(!model.naming());
+    model.key(ListKey::Rename);
+    for (int i = 0; i < 5; ++i)
+        model.nameErase();
+    const ListAction removed = model.nameCommit();
+    EXPECT(removed.kind == ListAction::Kind::Rename);
+    EXPECT(removed.name.empty());
+    model.key(ListKey::Rename);
+    model.nameInput(std::string(70, 'a'));
+    EXPECT_EQ(model.nameText().size(), mtd::kMaxName);
+    model.nameErase();
+    model.nameInput("\xc3\xa4"); // Only the first byte fits: invalid UTF-8.
+    EXPECT(model.nameCommit().kind == ListAction::Kind::None);
+    EXPECT(model.naming()); // Still typing, with a note.
+    EXPECT(!model.message().empty());
+    // The terminal ends while its name is typed: the question goes.
+    model.setEntries({});
+    EXPECT(!model.naming());
+}
+
+TEST_CASE("A terminal nobody has open says when it was left") {
+    ListModel model;
+    model.setNowMs(1000);
+    ListEntry e = aged("aaaaaaaa11", "build", 125000, 3000);
+    e.outputAgeMeasuredAtMs = 1000;
+    model.setEntries({e});
+    model.key(ListKey::Digit, 1);
+    EXPECT(model.hasKnownOutputAge());
+    EXPECT(rowText(drawn(model, 100, 16), 6).find("left 2m ago") !=
+           std::string::npos);
+    EXPECT_EQ(usedAge(aged("x", "x", std::nullopt), 0),
+              std::string("not attached"));
+    EXPECT_EQ(usedAge(aged("x", "x", 3ull * 86400 * 1000), 0),
+              std::string("left 3d ago"));
+}
+
+TEST_CASE("The footer shortens on a narrow screen and keeps q quit") {
+    ListModel model = threeRows();
+    for (const int columns : {100, 61, 45, 20}) {
+        const auto image = drawn(model, columns, 16);
+        EXPECT(rowText(image, 15).find("q") != std::string::npos);
+    }
+    EXPECT(rowText(drawn(model, 45, 16), 15).find("q quit") != std::string::npos);
+}
+
+TEST_CASE("Details carry the last-used age into the row") {
+    mtd::SessionDetail detail;
+    detail.id = "aaaaaaaa11";
+    detail.usedAgeMs = 4242;
+    const ListEntry e =
+        detailedListEntry(entry("aaaaaaaa11"), detail, {}, false);
+    EXPECT(e.usedAgeMs && *e.usedAgeMs == 4242u);
 }
 
 TEST_SUIT_END

@@ -199,6 +199,21 @@ struct FakeSource : SessionSource {
         created.push_back(what);
         return "new" + std::to_string(created.size());
     }
+    std::vector<std::pair<std::string, std::string>> renamed;
+    std::string renameError;
+    bool rename(const std::string &id,
+                const std::string &name,
+                std::string &error) override {
+        if (!renameError.empty()) {
+            error = renameError;
+            return false;
+        }
+        renamed.emplace_back(id, name);
+        for (auto &e : entries)
+            if (e.id == id)
+                e.name = e.title = name;
+        return true;
+    }
 };
 
 ListEntry entry(const std::string &id,
@@ -965,6 +980,57 @@ TEST_CASE("Open-list output sample age advances with fake time but does not "
     EXPECT(rig.host.shows("known output 32s ago"));
     EXPECT_EQ(rig.source.lists, before);
     EXPECT_EQ(rig.source.opened, 0);
+}
+
+TEST_CASE("e in the list names the chosen terminal; its letters are text, "
+          "not list keys") {
+    Rig rig;
+    rig.type("1e");
+    EXPECT(rig.mode->list().naming());
+    rig.type("\x7f\x7f\x7f\x7f\x7f"); // Away with "alpha".
+    rig.type("qjx"); // Would quit, move and end in the list.
+    EXPECT(!rig.mode->finished());
+    EXPECT(rig.source.ended.empty());
+    rig.type("\r");
+    EXPECT(!rig.mode->list().naming());
+    EXPECT(rig.source.renamed.size() == 1u);
+    EXPECT_EQ(rig.source.renamed[0].first, std::string("a"));
+    EXPECT_EQ(rig.source.renamed[0].second, std::string("qjx"));
+    EXPECT(rig.host.shows("is called \"qjx\" now"));
+    EXPECT(rig.host.shows("qjx"));
+    // Escape cancels; a refusal is shown.
+    rig.type("e");
+    rig.type("\x1b");
+    rig.mode->quiet(rig.now + 50);
+    EXPECT(!rig.mode->list().naming());
+    EXPECT(!rig.mode->finished());
+    rig.source.renameError = "That terminal is gone";
+    rig.type("ez\r");
+    EXPECT(rig.host.shows("That terminal is gone"));
+    EXPECT(rig.source.renamed.size() == 1u);
+}
+
+TEST_CASE("A pasted name is typed whole; Ctrl+B d while naming only cancels") {
+    Rig rig;
+    rig.type("1e\x7f\x7f\x7f\x7f\x7f");
+    rig.type("\x1b[200~web server\x1b[201~");
+    EXPECT_EQ(rig.mode->list().nameText(), std::string("web server"));
+    rig.type("\r");
+    EXPECT_EQ(rig.source.renamed.back().second, std::string("web server"));
+}
+
+TEST_CASE("--last and --attach NAME open the chosen terminal at once") {
+    AttachTty::Options options;
+    options.openId = "b";
+    options.openTitle = "beta";
+    Rig rig({entry("a", "alpha"), entry("b", "beta", true)}, options);
+    EXPECT(rig.mode->inPane());
+    EXPECT_EQ(rig.source.openedId, std::string("b"));
+    AttachTty::Options missing;
+    missing.initialMessage = "No terminal is called \"gamma\"";
+    Rig none({entry("a", "alpha")}, missing);
+    EXPECT(!none.mode->inPane());
+    EXPECT(none.host.shows("No terminal is called"));
 }
 
 TEST_SUIT_END
