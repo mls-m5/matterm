@@ -106,6 +106,15 @@ inline std::string matmuxCommand(std::string_view path) {
     return viaSh("exec " + shellQuote(path) + " --last");
 }
 
+// Starts the daemon beside `matmux` (else the one on PATH) unless one runs, an older one giving it
+// its terminals, and prints its socket's path as the last line (docs/REMOTE_DAEMON.md, as
+// --daemon-host does).
+inline std::string daemonSocketScript(std::string_view matmux) {
+    return "m=" + shellQuote(matmux) +
+           "; x=\"${m%/*}/matterm-daemon\"; [ -x \"$x\" ] || x=$(command -v matterm-daemon) || "
+           "{ echo 'no matterm-daemon' >&2; exit 3; }; exec \"$x\" --ensure --take-over --print-socket";
+}
+
 // Puts a public key line into ~/.ssh/authorized_keys unless it is there already.
 inline std::string authorizeKeyScript(std::string_view publicKey) {
     const std::string key = shellQuote(publicKey);

@@ -172,14 +172,18 @@ TEST_CASE("A new computer is asked for field by field, Enter keeping the default
     type(launcher, "me\r");     // User.
     type(launcher, "\r");       // Port: 22.
     type(launcher, "\r");       // No jump host.
-    type(launcher, "\r");       // matmux.
+    type(launcher, "\r");       // Tabs.
+    EXPECT(type(launcher, "L80\r").find("Each is L or R") != std::string::npos);
+    type(launcher, "L8080:localhost:80 R9000:localhost:8000\r");
     const auto shown = type(launcher, "\r"); // Name: the host.
     EXPECT(shown.find("Saved pc.lan.") != std::string::npos);
     const auto request = launcher.takeRequest();
     EXPECT(request && request->kind == Launcher::Request::Kind::Save);
     EXPECT_EQ(launcher.computers().size(), std::size_t(1));
     EXPECT_EQ(launcher.computers()[0].destination(), std::string("me@pc.lan"));
-    EXPECT(launcher.computers()[0].mode == Computer::Mode::Matmux);
+    EXPECT(launcher.computers()[0].mode == Computer::Mode::Tabs);
+    EXPECT_EQ(formatForwards(launcher.computers()[0].forwards),
+              std::string("L8080:localhost:80 R9000:localhost:8000"));
 }
 
 TEST_CASE("Editing keeps what Enter keeps; - clears the jump host") {
@@ -190,6 +194,7 @@ TEST_CASE("Editing keeps what Enter keeps; - clears the jump host") {
     type(launcher, "22\r");     // Port.
     type(launcher, "-\r");      // No jump host.
     type(launcher, "s\r");      // A plain shell.
+    type(launcher, "\r");       // No forwards.
     type(launcher, "\r");       // Name kept.
     EXPECT(launcher.takeRequest());
     const auto &c = launcher.computers()[0];
@@ -222,14 +227,51 @@ TEST_CASE("Keys' escape sequences and Backspace are not typed") {
     EXPECT(request && request->kind == Launcher::Request::Kind::Connect);
 }
 
-TEST_CASE("k shows this phone's key; d asks for the demo") {
+TEST_CASE("k shows this phone's key and copies it; d asks for the demo") {
     Launcher launcher({}, "ssh-ed25519 AAAA phone");
     launcher.start();
     EXPECT(type(launcher, "k\r").find("ssh-ed25519 AAAA phone") != std::string::npos);
+    auto copy = launcher.takeRequest();
+    EXPECT(copy && copy->kind == Launcher::Request::Kind::CopyKey);
     type(launcher, "\r");
     type(launcher, "d\r");
     const auto request = launcher.takeRequest();
     EXPECT(request && request->kind == Launcher::Request::Kind::Demo);
+}
+
+TEST_CASE("i takes a pasted private key, not shown, up to its END line") {
+    Launcher launcher({}, "KEY");
+    launcher.start();
+    type(launcher, "i\r");
+    const auto shown = type(launcher, "-----BEGIN OPENSSH PRIVATE KEY-----\rb3BlbnNzaC1rZXk\r");
+    EXPECT(shown.find("b3Blbn") == std::string::npos);
+    EXPECT(!launcher.takeRequest());
+    type(launcher, "-----END OPENSSH PRIVATE KEY-----\r");
+    const auto request = launcher.takeRequest();
+    EXPECT(request && request->kind == Launcher::Request::Kind::ImportKey);
+    EXPECT_EQ(request->text, std::string("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n"
+                                         "-----END OPENSSH PRIVATE KEY-----\n"));
+    type(launcher, "i\rhalf\r\x1b");
+    EXPECT(!launcher.takeRequest());
+}
+
+TEST_CASE("Forwards are read and written as ssh's -L and -R") {
+    const auto f = parseForwards("L8080:localhost:80, R 9000:10.0.0.2:22");
+    EXPECT(f && f->size() == 2);
+    EXPECT(!(*f)[0].remote && (*f)[0].listen == 8080 && (*f)[0].host == "localhost" && (*f)[0].port == 80);
+    EXPECT((*f)[1].remote && (*f)[1].listen == 9000 && (*f)[1].host == "10.0.0.2" && (*f)[1].port == 22);
+    EXPECT_EQ(formatForwards(*f), std::string("L8080:localhost:80 R9000:10.0.0.2:22"));
+    EXPECT(!parseForwards("L8080:localhost"));
+    EXPECT(!parseForwards("X1:a:2"));
+    EXPECT(!parseForwards("L0:a:2"));
+    EXPECT(!parseForwards("L1:-oX:2"));
+    EXPECT(parseForwards("") && parseForwards("")->empty());
+}
+
+TEST_CASE("A version 1 file (no forwards) is still read") {
+    const auto back = parseComputers("matterm-computer-1\tw\th\t22\tme\t\tmatmux\n");
+    EXPECT_EQ(back.size(), std::size_t(1));
+    EXPECT(back[0].mode == Computer::Mode::Matmux && back[0].forwards.empty());
 }
 
 TEST_SUIT_END

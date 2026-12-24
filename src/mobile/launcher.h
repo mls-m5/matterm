@@ -20,9 +20,12 @@ namespace mobile {
 class Launcher final : public ScriptedLink::Program {
 public:
     struct Request {
-        enum class Kind { Connect, Demo, Save };
+        // CopyKey: this phone's public key to the clipboard. ImportKey: `text` is a private key
+        // pasted in (the app checks it and keeps it instead of its own).
+        enum class Kind { Connect, Demo, Save, CopyKey, ImportKey };
         Kind kind = Kind::Connect;
         std::size_t index = 0; // Connect: which computer.
+        std::string text;
     };
 
     // `publicKey`: this phone's key, shown by `k` to put into authorized_keys by hand.
@@ -74,6 +77,11 @@ public:
                 }
                 out += enter();
             }
+            else if (state_ == State::ImportKey) {
+                if (static_cast<unsigned char>(c) >= 0x20 && c != '\x7f' && line_.size() < 4096) {
+                    line_ += c; // A private key is not shown.
+                }
+            }
             else if (c == '\x7f' || c == '\b') {
                 if (!line_.empty()) {
                     // Back over one character, however many bytes it is.
@@ -92,8 +100,8 @@ public:
     }
 
 private:
-    enum class State { Menu, Which, ConfirmDelete, Field, Key };
-    enum Field { Host, User, Port, Jump, Mode, Name, FieldCount };
+    enum class State { Menu, Which, ConfirmDelete, Field, Key, ImportKey };
+    enum Field { Host, User, Port, Jump, Mode, Forwards, Name, FieldCount };
     enum class Pick { Edit, Delete };
 
     std::string menu() const {
@@ -106,10 +114,13 @@ private:
             std::string number = std::to_string(i + 1);
             out += "  \x1b[1m" + number + "\x1b[0m" + std::string(4 - std::min<std::size_t>(3, number.size()), ' ') +
                    c.name + "  \x1b[2m" + c.destination() + (c.jump.empty() ? "" : " via " + c.jump) +
-                   (c.mode == Computer::Mode::Shell ? ", shell" : "") + "\x1b[0m\r\n";
+                   (c.mode == Computer::Mode::Shell    ? ", shell"
+                : c.mode == Computer::Mode::Matmux ? ", matmux"
+                                                   : "") +
+                   (c.forwards.empty() ? "" : ", " + formatForwards(c.forwards)) + "\x1b[0m\r\n";
         }
         out += "\r\n  \x1b[1mn\x1b[0m new computer   \x1b[1me\x1b[0m edit   \x1b[1mx\x1b[0m delete\r\n"
-               "  \x1b[1mk\x1b[0m this phone's key   \x1b[1md\x1b[0m demo\r\n\r\n";
+               "  \x1b[1mk\x1b[0m this phone's key   \x1b[1mi\x1b[0m import a key   \x1b[1md\x1b[0m demo\r\n\r\n";
         if (!notice_.empty()) {
             out += notice_ + "\r\n\r\n";
         }
@@ -130,8 +141,11 @@ private:
         case Jump:
             return "Jump host, [user@]host[:port], - for none" + current(c.jump) + ": ";
         case Mode:
-            return "Run m = matmux (terminals that stay), s = a plain shell" +
-                   current(c.mode == Computer::Mode::Shell ? "s" : "m") + ": ";
+            return "Run t = the computer's terminals, in tabs; m = matmux; s = a plain shell" +
+                   current(c.mode == Computer::Mode::Shell ? "s" : c.mode == Computer::Mode::Matmux ? "m" : "t") + ": ";
+        case Forwards:
+            return "Forward ports, like L8080:localhost:80 R9000:localhost:8000, - for none" +
+                   current(formatForwards(c.forwards)) + ": ";
         case Name:
             return "Name in the list" + current(c.name.empty() ? c.host : c.name) + ": ";
         default:
@@ -144,6 +158,7 @@ private:
 
     std::string cancel() {
         line_.clear();
+        importText_.clear();
         if (state_ == State::Menu) {
             return "\r\n" + prompt();
         }
@@ -183,6 +198,20 @@ private:
         case State::Key:
             state_ = State::Menu;
             return menu();
+        case State::ImportKey:
+            importText_ += text + "\n";
+            if (text.rfind("-----END", 0) == 0) {
+                request_ = Request{Request::Kind::ImportKey, 0, std::exchange(importText_, {})};
+                state_ = State::Menu;
+                return "\r\n";
+            }
+            if (importText_.size() > 16384) {
+                importText_.clear();
+                notice_ = "That was not a private key.";
+                state_ = State::Menu;
+                return menu();
+            }
+            return {};
         case State::Field:
             return fieldEntered(text);
         }
@@ -204,9 +233,16 @@ private:
         }
         if (text == "k") {
             state_ = State::Key;
-            return "\r\n\r\nThis phone's key. Put this line into ~/.ssh/authorized_keys on a computer to\r\n"
-                   "log in without a password (the app offers it after a password login):\r\n\r\n" +
+            request_ = Request{Request::Kind::CopyKey};
+            return "\r\n\r\nThis phone's key, now also copied. Put this line into ~/.ssh/authorized_keys on\r\n"
+                   "a computer to log in without a password (the app offers it after a password login):\r\n\r\n" +
                    publicKey_ + "\r\n\r\nEnter: back ";
+        }
+        if (text == "i") {
+            state_ = State::ImportKey;
+            importText_.clear();
+            return "\r\n\r\nPaste a private key (OpenSSH format, without a passphrase; from the side menu or\r\n"
+                   "the keyboard). It replaces this phone's own key. It is not shown. Escape: cancel.\r\n";
         }
         if (text == "e" || text == "x") {
             if (computers_.empty()) {
@@ -298,8 +334,24 @@ private:
             else if (text == "m") {
                 c.mode = Computer::Mode::Matmux;
             }
+            else if (text == "t") {
+                c.mode = Computer::Mode::Tabs;
+            }
             else if (!text.empty()) {
-                problem = "m or s.";
+                problem = "t, m or s.";
+            }
+            break;
+        case Forwards:
+            if (text == "-") {
+                c.forwards.clear();
+            }
+            else if (!text.empty()) {
+                if (const auto forwards = parseForwards(text)) {
+                    c.forwards = *forwards;
+                }
+                else {
+                    problem = "Each is L or R, a port, a host and a port: L8080:localhost:80.";
+                }
             }
             break;
         case Name:
@@ -346,6 +398,7 @@ private:
     std::optional<std::size_t> editing_;
     Computer draft_;
     Field field_ = Host;
+    std::string importText_;
 };
 
 } // namespace mobile

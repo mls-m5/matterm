@@ -63,6 +63,12 @@ public:
     bool connected() const;
     // The connection was lost (not ended by the program or by close()): worth connecting again.
     bool lost() const;
+    // Computer::Mode::Tabs: the daemon is ready (its socket path on the computer, for messages).
+    std::function<void(const std::string &socket)> onDaemon;
+    // A new connection to the daemon (after onDaemon): this end of a socket pair, which the
+    // connection's thread joins to the daemon's socket over ssh. The caller owns it (give it to
+    // UnixSocketChannel). -1 when there is no connection.
+    int openStream();
     // Check soon that the connection still answers (after the phone slept), instead of waiting
     // for the next keepalive.
     void probe();

@@ -5,7 +5,15 @@
 #include <libssh/callbacks.h>
 #include <libssh/libssh.h>
 
+#include <arpa/inet.h>
+#include <cerrno>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <chrono>
 #include <condition_variable>
@@ -22,7 +30,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 struct Event {
-    enum class Kind { Output, Status, Question, Connected, Exited, Closed };
+    enum class Kind { Output, Status, Question, Connected, DaemonReady, Exited, Closed };
     Kind kind = Kind::Output;
     std::string text;
     int code = 0;
@@ -73,6 +81,7 @@ struct SshLink::Shared {
     std::string input;
     std::optional<std::pair<int, int>> size;
     std::optional<std::string> answer;
+    std::vector<int> streams; // New connections to the daemon: the worker's ends of socket pairs.
     bool stop = false;
     bool probe = false;
     bool connected = false;
@@ -114,6 +123,21 @@ public:
         std::string reason;
         int code = 0;
         const bool exited = session(reason, code);
+        for (auto &bridge : bridges_) {
+            ::close(bridge.fd);
+            ssh_channel_close(bridge.channel);
+            ssh_channel_free(bridge.channel);
+        }
+        for (const auto &listener : listeners_) {
+            ::close(listener.fd);
+        }
+        {
+            std::lock_guard<std::mutex> lock(s_->mutex);
+            for (const int fd : s_->streams) {
+                ::close(fd);
+            }
+            s_->streams.clear();
+        }
         if (channel_) {
             ssh_channel_close(channel_);
             ssh_channel_free(channel_);
@@ -199,18 +223,85 @@ private:
         if (!login(reason)) {
             return false;
         }
-        std::string command;
-        if (c.mode == Computer::Mode::Matmux) {
-            std::string path;
+        if (!startForwards(reason)) {
+            return false;
+        }
+        if (c.mode == Computer::Mode::Tabs) {
+            // The daemon's protocol, through connections the GUI thread asks for (streams).
+            std::string path, out, err;
             if (!findMatmux(path, reason)) {
                 return false;
             }
-            command = matmuxCommand(path);
+            s_->status("Starting the daemon ...");
+            const int status = run(viaSh(daemonSocketScript(path)), {}, out, &err);
+            daemonSocket_ = lastLine(out);
+            if (status != 0 || daemonSocket_.empty() || daemonSocket_.front() != '/') {
+                reason = "Cannot start the daemon there: " + err + out;
+                return false;
+            }
+            std::lock_guard<std::mutex> lock(s_->mutex);
+            s_->connected = true;
+            s_->events.push_back({Event::Kind::DaemonReady, daemonSocket_});
         }
-        if (!openTerminal(command, reason)) {
-            return false;
+        else {
+            std::string command;
+            if (c.mode == Computer::Mode::Matmux) {
+                std::string path;
+                if (!findMatmux(path, reason)) {
+                    return false;
+                }
+                command = matmuxCommand(path);
+            }
+            if (!openTerminal(command, reason)) {
+                return false;
+            }
         }
         return loop(reason, code);
+    }
+
+    static std::string lastLine(std::string text) {
+        while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
+            text.pop_back();
+        }
+        const auto newline = text.rfind('\n');
+        return newline == std::string::npos ? text : text.substr(newline + 1);
+    }
+
+    // L: a listening socket on the phone's 127.0.0.1; R: the computer listens (sshd's
+    // GatewayPorts decides on which addresses) and offers each connection back.
+    bool startForwards(std::string &reason) {
+        for (const auto &f : setup_.computer.forwards) {
+            if (f.remote) {
+                int bound = 0;
+                if (ssh_channel_listen_forward(session_, "localhost", f.listen, &bound) != SSH_OK) {
+                    s_->status("The computer would not listen on port " + std::to_string(f.listen) + ": " + error());
+                    continue;
+                }
+                s_->status("Forwarding the computer's port " + std::to_string(f.listen) + " to " + f.host + ":" +
+                           std::to_string(f.port) + " here.");
+                continue;
+            }
+            const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+            const int one = 1;
+            ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_port = htons(std::uint16_t(f.listen));
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            if (fd < 0 || ::bind(fd, reinterpret_cast<sockaddr *>(&address), sizeof address) != 0 ||
+                ::listen(fd, 8) != 0) {
+                if (fd >= 0) {
+                    ::close(fd);
+                }
+                s_->status("Port " + std::to_string(f.listen) + " here is taken: not forwarded.");
+                continue;
+            }
+            listeners_.push_back({fd, f});
+            s_->status("Forwarding port " + std::to_string(f.listen) + " here to " + f.host + ":" +
+                       std::to_string(f.port) + " there.");
+        }
+        (void)reason;
+        return true;
     }
 
 #if LIBSSH_VERSION_INT >= SSH_VERSION_INT(0, 11, 0)
@@ -373,9 +464,9 @@ private:
         }
     }
 
-    // Runs a command; its standard output (and error) in `out`, `input` as its standard input.
-    // The exit status, or -1 when the command could not run.
-    int run(const std::string &command, const std::string &input, std::string &out) {
+    // Runs a command; its standard output in `out` (and its error output too, or in `err` when
+    // given), `input` as its standard input. The exit status, or -1 when the command could not run.
+    int run(const std::string &command, const std::string &input, std::string &out, std::string *err = nullptr) {
         ssh_channel channel = ssh_channel_new(session_);
         if (!channel) {
             return -1;
@@ -394,10 +485,11 @@ private:
             ssh_channel_send_eof(channel);
             char buffer[4096];
             for (int stream = 0; stream < 2; ++stream) {
+                std::string &to = stream == 1 && err ? *err : out;
                 int n = 0;
                 while ((n = ssh_channel_read(channel, buffer, sizeof buffer, stream)) > 0) {
-                    if (out.size() < 65536) {
-                        out.append(buffer, std::size_t(n));
+                    if (to.size() < 65536) {
+                        to.append(buffer, std::size_t(n));
                     }
                 }
             }
@@ -517,12 +609,168 @@ private:
         return ok;
     }
 
+    // A local socket and an ssh channel, copied both ways until both ends are done.
+    struct Bridge {
+        int fd;
+        ssh_channel channel;
+        std::string toFd; // From the channel, not yet written.
+        bool fdDone = false, channelDone = false;
+    };
+    struct Listener {
+        int fd;
+        Forward forward;
+    };
+
+    void bridge(int fd, ssh_channel channel) {
+        ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
+        bridges_.push_back({fd, channel});
+    }
+
+    // New connections: to the daemon (asked for by the GUI thread), on a forwarded port here,
+    // and from a port forwarded on the computer. True when something happened.
+    bool acceptConnections(std::vector<int> streams) {
+        bool any = !streams.empty();
+        for (const int fd : streams) {
+            ssh_channel channel = ssh_channel_new(session_);
+            if (!channel || ssh_channel_open_forward_unix(channel, daemonSocket_.c_str(), "127.0.0.1", 0) != SSH_OK) {
+                if (channel) {
+                    ssh_channel_free(channel);
+                }
+                ::close(fd); // The GUI side sees the connection end.
+                continue;
+            }
+            bridge(fd, channel);
+        }
+        for (const auto &listener : listeners_) {
+            sockaddr_in from{};
+            socklen_t length = sizeof from;
+            const int fd = ::accept4(listener.fd, reinterpret_cast<sockaddr *>(&from), &length, SOCK_CLOEXEC);
+            if (fd < 0) {
+                continue;
+            }
+            any = true;
+            ssh_channel channel = ssh_channel_new(session_);
+            if (!channel || ssh_channel_open_forward(channel, listener.forward.host.c_str(), listener.forward.port,
+                                                     "127.0.0.1", ntohs(from.sin_port)) != SSH_OK) {
+                if (channel) {
+                    ssh_channel_free(channel);
+                }
+                ::close(fd);
+                continue;
+            }
+            bridge(fd, channel);
+        }
+        int port = 0;
+        while (ssh_channel accepted = ssh_channel_open_forward_port(session_, 0, &port, nullptr, nullptr)) {
+            any = true;
+            const Forward *to = nullptr;
+            for (const auto &f : setup_.computer.forwards) {
+                if (f.remote && f.listen == port) {
+                    to = &f;
+                }
+            }
+            const int fd = to ? connectHere(*to) : -1;
+            if (fd < 0) {
+                ssh_channel_close(accepted);
+                ssh_channel_free(accepted);
+                continue;
+            }
+            bridge(fd, accepted);
+        }
+        return any;
+    }
+
+    // A connection on this side for a remote forward (blocking, a few seconds at most).
+    static int connectHere(const Forward &f) {
+        addrinfo hints{};
+        hints.ai_socktype = SOCK_STREAM;
+        addrinfo *found = nullptr;
+        if (::getaddrinfo(f.host.c_str(), std::to_string(f.port).c_str(), &hints, &found) != 0) {
+            return -1;
+        }
+        int fd = -1;
+        for (auto *a = found; a && fd < 0; a = a->ai_next) {
+            fd = ::socket(a->ai_family, a->ai_socktype | SOCK_CLOEXEC, a->ai_protocol);
+            if (fd >= 0 && ::connect(fd, a->ai_addr, a->ai_addrlen) != 0) {
+                ::close(fd);
+                fd = -1;
+            }
+        }
+        ::freeaddrinfo(found);
+        return fd;
+    }
+
+    // Copies what can be copied without waiting; true when something moved. A bridge whose ends
+    // are both done is closed.
+    bool pumpBridges() {
+        bool any = false;
+        char buffer[16384];
+        for (std::size_t i = 0; i < bridges_.size();) {
+            auto &b = bridges_[i];
+            bool broken = false;
+            // Socket -> channel, as much as the channel's window takes.
+            const std::uint32_t window = ssh_channel_window_size(b.channel);
+            if (!b.fdDone && window > 0) {
+                const ssize_t n = ::read(b.fd, buffer, std::min<std::size_t>(sizeof buffer, window));
+                if (n > 0) {
+                    any = true;
+                    if (ssh_channel_write(b.channel, buffer, std::uint32_t(n)) != int(n)) {
+                        broken = true;
+                    }
+                }
+                else if (n == 0) {
+                    b.fdDone = true;
+                    ssh_channel_send_eof(b.channel);
+                }
+                else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                    broken = true;
+                }
+            }
+            // Channel -> socket.
+            if (!broken && b.toFd.empty() && !b.channelDone) {
+                const int n = ssh_channel_read_nonblocking(b.channel, buffer, sizeof buffer, 0);
+                if (n > 0) {
+                    any = true;
+                    b.toFd.assign(buffer, std::size_t(n));
+                }
+                else if (n == SSH_ERROR) {
+                    broken = true;
+                }
+                else if (ssh_channel_is_eof(b.channel) || ssh_channel_is_closed(b.channel)) {
+                    b.channelDone = true;
+                    ::shutdown(b.fd, SHUT_WR);
+                }
+            }
+            if (!broken && !b.toFd.empty()) {
+                const ssize_t n = ::send(b.fd, b.toFd.data(), b.toFd.size(), MSG_NOSIGNAL);
+                if (n > 0) {
+                    b.toFd.erase(0, std::size_t(n));
+                }
+                else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+                    broken = true;
+                }
+            }
+            if (broken || (b.fdDone && b.channelDone && b.toFd.empty())) {
+                ::close(b.fd);
+                ssh_channel_close(b.channel);
+                ssh_channel_free(b.channel);
+                bridges_.erase(bridges_.begin() + std::ptrdiff_t(i));
+                any = true;
+                continue;
+            }
+            ++i;
+        }
+        return any;
+    }
+
+    // Until the program ends, the link is closed or the connection is lost.
     bool loop(std::string &reason, int &code) {
         char buffer[16384];
         auto lastCheck = Clock::now();
         while (true) {
             std::string input;
             std::optional<std::pair<int, int>> size;
+            std::vector<int> streams;
             bool probe = false;
             {
                 std::lock_guard<std::mutex> lock(s_->mutex);
@@ -531,32 +779,44 @@ private:
                     return false;
                 }
                 input.swap(s_->input);
+                streams.swap(s_->streams);
                 size = std::exchange(s_->size, std::nullopt);
                 probe = std::exchange(s_->probe, false);
             }
-            if (size) {
-                ssh_channel_change_pty_size(channel_, size->first, size->second);
-            }
-            std::size_t sent = 0;
-            while (sent < input.size()) {
-                const int n = ssh_channel_write(channel_, input.data() + sent, uint32_t(input.size() - sent));
-                if (n <= 0) {
+            bool active = acceptConnections(std::move(streams));
+            if (channel_) {
+                if (size) {
+                    ssh_channel_change_pty_size(channel_, size->first, size->second);
+                }
+                std::size_t sent = 0;
+                while (sent < input.size()) {
+                    const int n =
+                        ssh_channel_write(channel_, input.data() + sent, uint32_t(input.size() - sent));
+                    if (n <= 0) {
+                        return lost(reason);
+                    }
+                    sent += std::size_t(n);
+                }
+                const int n = ssh_channel_read_nonblocking(channel_, buffer, sizeof buffer, 0);
+                if (n > 0) {
+                    s_->push({Event::Kind::Output, std::string(buffer, std::size_t(n))});
+                    active = true;
+                }
+                else if (n == SSH_ERROR) {
                     return lost(reason);
                 }
-                sent += std::size_t(n);
+                else if (ssh_channel_is_eof(channel_) || ssh_channel_is_closed(channel_)) {
+                    code = exitStatus(channel_);
+                    return true;
+                }
             }
-            const int n = ssh_channel_read_timeout(channel_, buffer, sizeof buffer, 0, 15);
-            if (n > 0) {
-                s_->push({Event::Kind::Output, std::string(buffer, std::size_t(n))});
-                lastCheck = Clock::now();
-                continue;
-            }
-            if (n == SSH_ERROR) {
+            active = pumpBridges() || active;
+            if (!ssh_is_connected(session_)) {
                 return lost(reason);
             }
-            if (ssh_channel_is_eof(channel_) || ssh_channel_is_closed(channel_)) {
-                code = exitStatus(channel_);
-                return true;
+            if (active) {
+                lastCheck = Clock::now();
+                continue;
             }
             // Quiet: a keepalive now and then, at once when asked (the phone woke).
             if (probe || Clock::now() - lastCheck > std::chrono::seconds(30)) {
@@ -565,6 +825,16 @@ private:
                     return lost(reason);
                 }
             }
+            // Wait for the computer or a local socket, briefly (keys and resizes come by flag).
+            std::vector<pollfd> waits;
+            waits.push_back({ssh_get_fd(session_), POLLIN, 0});
+            for (const auto &b : bridges_) {
+                waits.push_back({b.fd, short((b.fdDone ? 0 : POLLIN) | (b.toFd.empty() ? 0 : POLLOUT)), 0});
+            }
+            for (const auto &l : listeners_) {
+                waits.push_back({l.fd, POLLIN, 0});
+            }
+            ::poll(waits.data(), waits.size(), 15);
         }
     }
 
@@ -582,6 +852,9 @@ private:
     ssh_channel channel_ = nullptr;
     ssh_key key_ = nullptr;
     std::string hostKeyProblem_;
+    std::string daemonSocket_;
+    std::vector<Bridge> bridges_;
+    std::vector<Listener> listeners_;
 #if LIBSSH_VERSION_INT >= SSH_VERSION_INT(0, 11, 0)
     ssh_jump_callbacks_struct jump_{};
 #endif
@@ -642,6 +915,21 @@ bool SshLink::lost() const {
     return shared_->lost;
 }
 
+int SshLink::openStream() {
+    int pair[2];
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0) {
+        return -1;
+    }
+    std::lock_guard<std::mutex> lock(shared_->mutex);
+    if (shared_->done || shared_->stop) {
+        ::close(pair[0]);
+        ::close(pair[1]);
+        return -1;
+    }
+    shared_->streams.push_back(pair[1]);
+    return pair[0];
+}
+
 void SshLink::probe() {
     std::lock_guard<std::mutex> lock(shared_->mutex);
     shared_->probe = true;
@@ -676,6 +964,11 @@ void SshLink::poll() {
             }
             break;
         case Event::Kind::Connected:
+            break;
+        case Event::Kind::DaemonReady:
+            if (onDaemon) {
+                onDaemon(event.text);
+            }
             break;
         case Event::Kind::Exited:
             if (events_.exited) {

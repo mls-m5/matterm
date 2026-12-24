@@ -5,11 +5,20 @@
 //   3. matmux: missing, so the app's copy is installed after asking; a command in its terminal;
 //   4. the connection dies (sshd and its sessions killed): lost() says so; with sshd back, a new
 //      connection with `matmux --last` comes back to the same terminal, its output still there;
-//   5. the computer stops answering without closing anything (sshd stopped, as when a phone's
+//   5. tabs: the daemon there over its protocol through ssh: listed, attached, typed into;
+//   6. ports forwarded both ways reach an echo server;
+//   7. the computer stops answering without closing anything (sshd stopped, as when a phone's
 //      network went away in its sleep): probe() finds out within seconds.
 // The sessions get a HOME and XDG_RUNTIME_DIR inside the work folder, so nothing touches the
 // user's own matterm. Usage: mobile_ssh_e2e WORKDIR MATMUX MATTERM-DAEMON
+#include "clientsession.h"
+#include "control.h"
 #include "sshlink.h"
+#include "unixchannel.h"
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 #include <algorithm>
 #include <chrono>
@@ -264,14 +273,144 @@ int main(int argc, char **argv) {
         s.link.sendInput("\x02" "d"); // Ctrl+B d: matmux detaches and ends.
         check(s.until([&] { return s.exited.has_value(); }), "4. Ctrl+B d ends matmux, not as lost");
     }
+    setup.computer.mode = mobile::Computer::Mode::Tabs;
     {
         Session s(setup, yes);
-        check(s.until([&] { return s.link.connected(); }, 30s), "5. connected again");
+        std::string socket;
+        s.link.onDaemon = [&](const std::string &path) { socket = path; };
+        check(s.until([&] { return !socket.empty(); }, 30s) && socket.front() == '/',
+              "5. tabs: the daemon there is ready, its socket known");
+        // A control conversation through a stream: the terminal matmux made is listed.
+        UnixSocketChannel control(s.link.openStream());
+        std::optional<mtd::ControlReply> reply;
+        bool welcomed = false;
+        MessageChannel::Events events;
+        events.opened = [&] {
+            std::string bytes;
+            mtd::encode(mtd::ControlRequest(mtd::ControlHello{}), bytes);
+            control.send(bytes);
+            bytes.clear();
+            mtd::encode(mtd::ControlRequest(mtd::ListSessions{}), bytes);
+            control.send(bytes);
+        };
+        events.message = [&](std::string_view bytes) {
+            const auto decoded = mtd::decodeReply(bytes);
+            if (decoded && !welcomed && std::holds_alternative<mtd::ControlWelcome>(*decoded)) {
+                welcomed = true;
+            }
+            else if (decoded) {
+                reply = *decoded;
+            }
+        };
+        control.setEvents(std::move(events));
+        check(s.until([&] {
+            control.poll();
+            return reply.has_value();
+        }),
+              "5. tabs: the daemon answers over the protocol");
+        const auto *list = reply ? std::get_if<mtd::SessionList>(&*reply) : nullptr;
+        check(list && list->sessions.size() == 1, "5. tabs: one terminal is listed");
+        if (list && !list->sessions.empty()) {
+            // Attached as a pane of the desktop app is: a ClientSession over a stream.
+            UnixSocketChannel stream(s.link.openStream());
+            ClientSession::Config config;
+            const auto begin = std::chrono::steady_clock::now();
+            config.clock = [begin] {
+                return protocol::Time(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - begin));
+            };
+            config.extraFeatures = protocol::featureDaemon;
+            config.sessionId = list->sessions[0].id;
+            config.columns = 100;
+            config.rows = 30;
+            config.replay = true;
+            std::string seen;
+            config.resetForReplay = [&] { seen.clear(); };
+            ClientSession terminal(stream, config);
+            TerminalLink::Events out;
+            out.output = [&](std::string_view bytes) { seen.append(bytes); };
+            terminal.setEvents(std::move(out));
+            const auto shows = [&](const std::string &text) {
+                return s.until([&] {
+                    stream.poll();
+                    terminal.tick();
+                    return seen.find(text) != std::string::npos;
+                });
+            };
+            check(shows("after-55"), "5. tabs: attaching replays the terminal");
+            terminal.sendInput("echo tabs-$((3+4))\r");
+            check(shows("tabs-7"), "5. tabs: and it takes commands");
+        }
+        s.link.close();
+    }
+    {
+        // An echo server here stands for a web server on either side.
+        const int server = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t length = sizeof address;
+        ::bind(server, reinterpret_cast<sockaddr *>(&address), sizeof address);
+        ::listen(server, 8);
+        ::getsockname(server, reinterpret_cast<sockaddr *>(&address), &length);
+        const int echoPort = ntohs(address.sin_port);
+        std::thread([server] {
+            while (true) {
+                const int c = ::accept(server, nullptr, nullptr);
+                if (c < 0) {
+                    return;
+                }
+                char b[256];
+                ssize_t n;
+                while ((n = ::read(c, b, sizeof b)) > 0) {
+                    ::write(c, b, std::size_t(n));
+                }
+                ::close(c);
+            }
+        }).detach();
+        const int local = sshd.port + 1, remote = sshd.port + 2;
+        auto forwarding = setup;
+        forwarding.computer.mode = mobile::Computer::Mode::Shell;
+        forwarding.computer.forwards = {{false, local, "127.0.0.1", echoPort}, {true, remote, "127.0.0.1", echoPort}};
+        Session s(forwarding, yes);
+        check(s.until([&] { return s.link.connected(); }, 30s), "6. forwards: connected");
+        const auto echoes = [&](int port) {
+            std::string got;
+            std::thread client([&] {
+                const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+                sockaddr_in to{};
+                to.sin_family = AF_INET;
+                to.sin_port = htons(std::uint16_t(port));
+                to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                if (::connect(fd, reinterpret_cast<sockaddr *>(&to), sizeof to) == 0) {
+                    ::write(fd, "ping", 4);
+                    ::shutdown(fd, SHUT_WR);
+                    char b[16];
+                    ssize_t n;
+                    while ((n = ::read(fd, b, sizeof b)) > 0) {
+                        got.append(b, std::size_t(n));
+                    }
+                }
+                ::close(fd);
+            });
+            s.until([&] { return false; }, 3s); // The connection's thread copies meanwhile.
+            client.join();
+            return got == "ping";
+        };
+        check(echoes(local), "6. forwards: L, the phone's port reaches the computer's side");
+        check(echoes(remote), "6. forwards: R, the computer's port reaches the phone's side");
+        s.link.close();
+        ::shutdown(server, SHUT_RDWR);
+        ::close(server);
+    }
+    {
+        Session s(setup, yes);
+        check(s.until([&] { return s.link.connected(); }, 30s), "7. connected again");
         sshd.signal(SIGSTOP);
         const auto asked = std::chrono::steady_clock::now();
         s.link.probe();
         check(s.until([&] { return s.closed.has_value(); }, 15s) && s.link.lost(),
-              "5. probe() finds a silent computer lost");
+              "7. probe() finds a silent computer lost");
         std::cout << "      after " << std::chrono::duration_cast<std::chrono::milliseconds>(
                                           std::chrono::steady_clock::now() - asked).count()
                   << " ms\n";
