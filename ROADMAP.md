@@ -240,6 +240,7 @@ These describe much more functionality than matterm currently implements.
 - [ ] Later, owner thinks about it (2026-11-23): the browser client as an installable web app (PWA:
   an icon on the phone's home screen, full screen, no address bar; little code, still needs a
   reachable server) and/or a thin Android app. For now the phone uses Termux with `matmux` over ssh.
+  2026-12-24: the plan for an Android app with ssh and reconnect after sleep is docs/ANDROID_PLAN.md.
 - [ ] Replay: measure, batch and checkpoint (owner's notes, 2026-11-23; docs/tasks/replay-performance.md).
   After a reattach the daemon's replay arrives in one large batch and the pane visibly scrolls
   through it while it is processed. Ideas: (1) measure start-up and reattach time (restoring a
