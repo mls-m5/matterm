@@ -106,6 +106,9 @@ for abi in $abis; do
     mkdir -p "$stage/lib/$abi"
     "$strip" -o "$stage/lib/$abi/libSDL2.so" "$out/SDL2/libSDL2.so"
     "$strip" -o "$stage/lib/$abi/libssh.so" "$ssh/lib/libssh.so"
+    # The same libraries with their symbols, for ndk-stack (android/README.md "When it crashes").
+    mkdir -p "$build/symbols/$abi"
+    cp "$out/SDL2/libSDL2.so" "$out/matterm/libmain.so" "$ssh/lib/libssh.so" "$build/symbols/$abi/"
     "$strip" -o "$stage/lib/$abi/libmain.so" "$out/matterm/libmain.so"
     # The font, read through SDL_RWFromFile from the APK's assets (app/support/fontpath.cpp).
     cp -r "$out/matterm/assets/." "$stage/assets/"

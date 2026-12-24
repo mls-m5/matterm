@@ -132,6 +132,28 @@ $ANDROID_HOME/platform-tools/adb install -r build-android/matterm.apk
 
 Or copy the APK to the phone and open it there (Android asks to allow installing from that app).
 
+## When it crashes
+
+Android's log has the reason, with a stack trace for a crash in the C++ (USB debugging on, the phone
+connected; `adb` is in the SDK's platform-tools, or `apt install adb`):
+
+```sh
+adb logcat -c                                         # empty the log
+adb shell am start -n io.github.mls_m5.matterm/.MattermActivity
+sleep 5
+adb logcat -d > crash.txt                             # the log since
+grep -nE "AndroidRuntime|DEBUG|libc|SDL|matterm" crash.txt
+```
+
+A Java problem shows under `AndroidRuntime` (FATAL EXCEPTION). A native crash shows under `DEBUG`
+(signal, backtrace with `libmain.so`, `libssh.so` or `libSDL2.so` and addresses); `ndk-stack` turns the
+addresses into files and lines with the unstripped copies `build-apk.sh` keeps in
+`build-android/symbols` (they must come from the same build as the APK):
+
+```sh
+$ANDROID_HOME/ndk/*/ndk-stack -sym build-android/symbols/arm64-v8a -i crash.txt
+```
+
 ## Not done yet
 
 - Tried on the desktop and in tests, not yet on a phone or an emulator (there is none here).
