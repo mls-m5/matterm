@@ -1,0 +1,73 @@
+#pragma once
+
+// One terminal in a window: the model, the parser, the renderer, keys, mouse, selection and, with
+// touchUi, the phone's interface (the row of extra keys, finger scroll, long press to select,
+// pinch to zoom). What runs in it is a TerminalWindowHost: the demo's pretend system, or the
+// Android app's computers and ssh connections. Needs SDL and SDL_ttf; runs on the GUI thread.
+
+#include "terminallink.h"
+
+#include <optional>
+#include <string>
+#include <string_view>
+
+class TerminalModel;
+
+struct TerminalWindowConfig {
+    std::string title = "matterm";
+    std::string font;
+    int fontSize = 18; // Pixels; with touchUi, density-independent pixels (160 per inch).
+    bool touchUi = false;
+    bool smoothCursor = true;
+    bool hidden = false; // A smoke test: no window shown.
+};
+
+// What the host can do with the window's terminal.
+class TerminalScreen {
+public:
+    virtual ~TerminalScreen() = default;
+    // Bytes as if the program had written them (messages of the host's own).
+    virtual void print(std::string_view bytes) = 0;
+    virtual int columns() const = 0;
+    virtual int rows() const = 0;
+    virtual const TerminalModel &model() const = 0;
+    // Draws a frame now (smoke tests).
+    virtual void draw() = 0;
+};
+
+class TerminalWindowHost {
+public:
+    virtual ~TerminalWindowHost() = default;
+    // The window is open and its size known.
+    virtual void start(TerminalScreen &screen) = 0;
+    // Where the keys go now; may be another link after tick() (the window then gives it the
+    // terminal's size and its events). Null: nowhere.
+    virtual TerminalLink *link() = 0;
+    // Every frame, before drawing. A link's events arrive from here; a host must not destroy the
+    // link whose callback is running, so it switches links here, not in exited() or closed().
+    virtual void tick() = 0;
+    // Something moves: draw again at once instead of idling.
+    virtual bool animating() const = 0;
+    virtual bool running() const = 0;
+    virtual int exitCode() const {
+        return 0;
+    }
+    // The current link's program ended, or the link is gone.
+    virtual void exited(int code) = 0;
+    virtual void closed(std::string_view reason) = 0;
+    // Keys before they reach the link (a question the host asks); true when taken.
+    virtual bool input(std::string_view) {
+        return false;
+    }
+    // A phone's app went to the background, or came back.
+    virtual void appState(bool /*foreground*/) {}
+    // With TerminalWindowConfig::hidden: run instead of the event loop; the result is the exit
+    // code. Nothing: the loop runs as usual.
+    virtual std::optional<int> smoke(TerminalScreen &) {
+        return std::nullopt;
+    }
+};
+
+// Runs until the host stops running or the window is closed; returns host.exitCode(). Throws
+// std::runtime_error when SDL, the window or the font fails.
+int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &host);
