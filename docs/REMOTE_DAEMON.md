@@ -275,6 +275,11 @@ ssh -t you@your-computer matmux --last        # the terminal you used last, also
 ssh -t you@your-computer matmux --attach work # the terminal called work (a terminal without a name goes by its folder)
 ```
 
+To update this computer's own copy in `~/.local/share/matterm/bin` from a checkout (build, install under
+versioned names, point `matmux` and `matterm-daemon` at them, remove old versions, let the new daemon take
+the terminals over): `tools/update-local.sh`. For another computer, `matmux --daemon-host HOST
+--daemon-install --daemon-upgrade` does the same over ssh.
+
 `--last` is the one for a phone that went to sleep: the old ssh connection may still hold the terminal, and
 `--last` takes it over. When nothing runs it starts a terminal; an unknown name shows the list with a note. Together with the daemon this is a small tmux: start a terminal, leave it running, come
 back to it later.
