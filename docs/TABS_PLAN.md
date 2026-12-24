@@ -80,6 +80,7 @@ Pane = unique_ptr<TerminalView> (+ its link: PtyLink native, ClientSession brows
   then a letter within a timeout, otherwise the keys go on to the program.
 - Desktop shortcut table (GNOME Terminal style): Ctrl+Shift+T, Ctrl+Shift+W,
   Ctrl+PgUp/PgDn, Alt+1..9, Ctrl+Shift+C/V, plus own keys for splitting and moving.
+  Ctrl+Tab and Ctrl+Shift+Tab also switch tabs (section 18).
 
 ## 4. Rendering
 
@@ -731,3 +732,34 @@ theme's colour, not in the tab's name (`placeComputerName` in `tabstrip.h`, the 
 has its override from `computers`, else an automatic choice: a hash of the lower-cased name picks among the themes other than the
 local one, so the same computer always gets the same theme and a remote window never looks like the local one. Two computers may
 get the same theme; an override fixes that. Detecting a plain `ssh host` typed in a shell is later.
+
+## 18. Moving tabs: keys and dragging (owner request 2026-12-24)
+
+**Keys (desktop).** Ctrl+Tab shows the next tab and Ctrl+Shift+Tab the previous one, besides Ctrl+PgDn/PgUp (in
+`desktopShortcuts()`, so the palette and the help view list both). In a terminal Ctrl+Tab sends the same byte as Tab, so
+programs lose nothing. The browser keeps Ctrl+Tab for itself; there the prefix keys `n` and `p` remain.
+
+**A click on a tab selects it on release**, not on press, because the press may start a drag (below) and a tab dragged onto
+a pane must leave the shown tab in place. A press that moves less than half a cell (at least 4 px) is still a click. The
+strip's other parts (x, +, the buttons, middle click) act on press as before.
+
+**Drag in the strip: move the tab.** While the pointer is in (or above) the strip a bar marks where the tab would go: before
+the first tab whose middle is right of the pointer, else after the last shown one. Release moves it there
+(`Workspace::moveTab`). The tab that was shown stays shown with its focus; a saved session or a reload keeps the new order
+(both are written from the tabs in order).
+
+**Drag onto a pane: put the tab's layout there.** Over a pane of the shown tab that pane gets a thick frame: a light ring
+around a dark one (the palette's foreground and background), so it shows by brightness alone, without telling colours apart.
+Release calls `Workspace::mergeTabIntoPane`: the dropped tab's whole layout (all its panes, ratios and focus) takes the pane's
+place in the split tree (`PaneTree::graft`, which gives the grafted splits new ids) and the dropped tab leaves the strip.
+Nothing is closed: the terminal that was in that pane moves to a new tab of its own at the place the dropped tab had. Every
+pane is moved by its `unique_ptr`, never made again, so its program and its daemon connection go on; the moved panes are
+resized by the next `sync()` like any other layout change. Refused (no frame, nothing happens on release): the shown tab on
+its own panes, more than `kMaxPanesPerTab` panes together, or a pane smaller than the dropped layout's minimum size. The new
+tab of the displaced terminal starts without a name of its own; the dropped tab's name (if it had one) goes with it.
+
+**Code.** `WorkspaceView` (`Drag::TabPress` and `Drag::Tab`, `tabDrop()`), `FramePlan::dropPane/dropInsert`,
+`dragMarkRects()` which both front ends fill (over the panes, part of the redraw signature), `cancelDrag()` when the window
+loses the focus. Tests: `workspace_test`, `panetree_test`, `workspaceview_test` (click, wiggle, reorder both ways, drop on a
+pane with the frame, refused drops, a lost release), `sessionrestore_test` (the saved order and shape). Not verified with a
+real mouse on a real screen, nor in a browser.

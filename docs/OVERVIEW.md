@@ -75,10 +75,12 @@ still advances by whole rows. Cursor animation and smooth history navigation
 are separate features.
 
 Tabs and panes (native): one tab at start. Ctrl+Shift+T opens a tab, Ctrl+Shift+W
-closes it, Ctrl+PgUp/PgDn or Alt+1..9 switch, Ctrl+Shift+E / Ctrl+Shift+O split side
+closes it, Ctrl+PgUp/PgDn, Ctrl+(Shift+)Tab or Alt+1..9 switch, Ctrl+Shift+E / Ctrl+Shift+O split side
 by side / stacked, Alt+Shift+arrows move the focus, Alt+Shift+W closes a pane,
 Alt+Shift+E evens out the splits. Click a tab or a pane; drag a divider (Shift snaps
 to whole cells; a program is told its size only when a whole cell is gained or lost).
+Drag a tab along the strip to move it, or onto a pane of the shown tab to put that tab's
+panes in the pane's place (the terminal that was there gets a tab of its own).
 A hidden tab keeps its programs running; a pane closes when its program exits and
 the window when the last one does. Closing a pane or tab hangs up its program (SIGHUP,
 SIGKILL after 100 ms). Design: [Tabs plan](TABS_PLAN.md).
