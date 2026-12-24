@@ -4,9 +4,18 @@
 #ifdef MATTERM_HAS_FONTCONFIG
 #include <fontconfig/fontconfig.h>
 #include <map>
+#elif defined(__ANDROID__)
+#include <dirent.h>
+#include <string>
+#include <vector>
+#define MATTERM_HAS_SYSTEM_FALLBACK 1
+#endif
+#ifdef MATTERM_HAS_FONTCONFIG
+#define MATTERM_HAS_SYSTEM_FALLBACK 1
 #endif
 
 #include <algorithm>
+#include <cstdint>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -71,6 +80,69 @@ public:
 private:
     std::map<std::pair<std::string, int>, Font> faces;
 };
+#elif defined(__ANDROID__)
+// Android has no Fontconfig: the phone's own fonts in /system/fonts, the likely ones for a
+// terminal first (symbols, maths, emoji, monospace, then the scripts). Opened one by one as a
+// character needs them, and kept.
+class SystemFonts {
+public:
+    TTF_Font *match(char32_t codePoint, int pixelSize) {
+        if (files_.empty()) {
+            list();
+        }
+        for (auto &face : files_) {
+            if (!face.tried) {
+                face.tried = true;
+                face.font.reset(TTF_OpenFontIndexDPI(face.path.c_str(), pixelSize, 0, 72, 72));
+            }
+            if (face.font && TTF_GlyphIsProvided32(face.font.get(), codePoint)) {
+                return face.font.get();
+            }
+        }
+        return nullptr;
+    }
+
+private:
+    struct Face {
+        std::string path;
+        int rank = 9;
+        bool tried = false;
+        Font font{nullptr, TTF_CloseFont};
+    };
+    static int rank(const std::string &name) {
+        static const char *const order[] = {"NotoSansSymbols", "NotoSansMath", "NotoColorEmoji", "DroidSansMono",
+                                            "NotoSansMono",    "NotoSansCJK",  "DroidSansFallback", "NotoSans"};
+        for (int i = 0; i < int(sizeof order / sizeof *order); ++i) {
+            if (name.rfind(order[i], 0) == 0) {
+                return i;
+            }
+        }
+        return 9;
+    }
+    void list() {
+        const std::string dir = "/system/fonts/";
+        if (DIR *d = ::opendir(dir.c_str())) {
+            while (const dirent *e = ::readdir(d)) {
+                const std::string name = e->d_name;
+                const auto dot = name.rfind('.');
+                const std::string ext = dot == std::string::npos ? "" : name.substr(dot);
+                if (ext == ".ttf" || ext == ".otf" || ext == ".ttc") {
+                    Face face;
+                    face.path = dir + name;
+                    face.rank = rank(name);
+                    files_.push_back(std::move(face));
+                }
+            }
+            ::closedir(d);
+        }
+        std::stable_sort(files_.begin(), files_.end(), [](const Face &a, const Face &b) { return a.rank < b.rank; });
+        if (files_.empty()) {
+            files_.emplace_back(); // Nothing there: one empty entry, so the folder is read once.
+            files_.back().tried = true;
+        }
+    }
+    std::vector<Face> files_;
+};
 #endif
 
 void check(int result) {
@@ -82,7 +154,7 @@ void check(int result) {
 
 struct GlyphAtlas::Impl {
     Font font{nullptr, TTF_CloseFont};
-#ifdef MATTERM_HAS_FONTCONFIG
+#ifdef MATTERM_HAS_SYSTEM_FALLBACK
     SystemFonts systemFonts;
     int pixelSize = 0;
 #endif
@@ -167,7 +239,7 @@ Glyph GlyphAtlas::getOrInsert(char32_t codePoint, CellAttribute attributes) {
     auto *font = state.font.get();
     TTF_Font *fallback = nullptr;
     const bool provided = TTF_GlyphIsProvided32(font, codePoint);
-#ifdef MATTERM_HAS_FONTCONFIG
+#ifdef MATTERM_HAS_SYSTEM_FALLBACK
     if (!provided) {
         fallback = state.systemFonts.match(codePoint, state.pixelSize);
     }
@@ -235,6 +307,17 @@ Glyph GlyphAtlas::getOrInsert(char32_t codePoint, CellAttribute attributes) {
     Surface rendered(TTF_RenderGlyph32_Blended(
                          font, codePoint, SDL_Color{255, 255, 255, 255}),
                      SDL_FreeSurface);
+    if (!rendered && fallback) {
+        // A system font that says it has the glyph and cannot draw it (a colour emoji font
+        // without PNG support): the replacement glyph instead of failing the frame.
+        for (const char32_t replacement : {U'\ufffd', U'?'}) {
+            if (TTF_GlyphIsProvided32(state.font.get(), replacement)) {
+                const auto instead = getOrInsert(replacement, attributes);
+                state.glyphs.emplace(key, instead);
+                return instead;
+            }
+        }
+    }
     if (!rendered) {
         throw std::runtime_error(TTF_GetError());
     }
@@ -243,6 +326,20 @@ Glyph GlyphAtlas::getOrInsert(char32_t codePoint, CellAttribute attributes) {
         SDL_FreeSurface);
     if (!pixels) {
         throw std::runtime_error(SDL_GetError());
+    }
+    // A colour glyph (an emoji from a colour font) keeps its colours: drawn without the cell's
+    // ink. Grey pixels only (any font's ordinary glyphs) take the ink as usual.
+    if (fallback) {
+        const auto *p = static_cast<const std::uint8_t *>(pixels->pixels);
+        for (int row = 0; row < pixels->h && !glyph.color; ++row) {
+            for (int column = 0; column < pixels->w; ++column) {
+                const auto *px = p + row * pixels->pitch + column * 4;
+                if (px[3] > 16 && (px[0] != px[1] || px[1] != px[2])) {
+                    glyph.color = true;
+                    break;
+                }
+            }
+        }
     }
     // SDL_ttf renders a baseline-aligned surface, including its top/left
     // padding.

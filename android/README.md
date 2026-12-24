@@ -74,7 +74,10 @@ The phone's interface:
   mouse wheel does on the desktop). Lift it while it still moves and the scroll goes on, slowing
   down (src/frontend/fling.h); a touch stops it. Scrolled up, a ↓ at the bottom right goes back to
   the newest output.
-- **Long press**, then drag: selects from the word under the finger; lifting the finger copies it.
+- **Long press**: selects the word under the finger (drag on to extend it). Two handles under its
+  first and last cell move them; the buttons above it copy it (Copy, then "Copied" shows a moment),
+  or select the whole line (Line, also when it wraps: a long key), the word, or All. A tap elsewhere
+  lets go.
 - **Pinch**: a bigger or smaller font.
 - **The rows of extra keys** at the bottom: ≡ (the side menu), Esc, Ctrl, Alt, Tab, the arrows, PgUp and
   PgDn; then Cmd (the palette), `| ~ / - _ $ \``, Home and End. Ctrl and Alt hold for the next key
@@ -165,6 +168,12 @@ addresses into files and lines with the unstripped copies `build-apk.sh` keeps i
 ```sh
 $ANDROID_HOME/ndk/*/ndk-stack -sym build-android/symbols/arm64-v8a -i crash.txt
 ```
+
+Characters JetBrains Mono lacks come from the phone's own fonts (/system/fonts: symbols, maths, CJK,
+other scripts), colour emoji too (FreeType with libpng), one cell wide for now.
+
+When another window (the desktop, matmux) takes a terminal over, the app says so; Enter takes it back,
+getting only what it wrote meanwhile.
 
 ## Not done yet
 

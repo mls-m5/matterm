@@ -16,6 +16,15 @@ set(SDL_STATIC OFF CACHE BOOL "" FORCE)
 set(SDL_TEST OFF CACHE BOOL "" FORCE)
 add_subdirectory("${MATTERM_SDL2_SOURCE}" SDL2 EXCLUDE_FROM_ALL)
 
+# FreeType with PNG (libpng from tools/android/build-apk.sh): the phone's colour emoji font is PNG
+# pictures. Without it emoji show as the replacement glyph.
+set(MATTERM_PNG_PREFIX "" CACHE PATH "A static libpng for this ABI (tools/android/build-apk.sh)")
+if(EXISTS "${MATTERM_PNG_PREFIX}/lib/libpng16.a")
+    set(FT_DISABLE_PNG OFF CACHE BOOL "" FORCE)
+    set(FT_REQUIRE_PNG ON CACHE BOOL "" FORCE)
+    list(APPEND CMAKE_FIND_ROOT_PATH "${MATTERM_PNG_PREFIX}")
+endif()
+
 # SDL2_ttf linked into libmain.so, with its own FreeType; no HarfBuzz (matterm shapes nothing).
 # A static SDL2_ttf looks for SDL2::SDL2-static; it gets the shared one.
 add_library(SDL2::SDL2-static ALIAS SDL2)

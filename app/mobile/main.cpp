@@ -230,8 +230,12 @@ public:
             const std::string why(reason);
             next_ = [this, why] {
                 if (ssh_ && !ssh_->lost() && ssh_->connected()) {
+                    // Usually another window took the terminal over (the desktop, matmux): it can
+                    // be taken back, from where its output stopped here.
+                    takenId_ = currentId_;
                     dropTerminal();
-                    say("The terminal's connection ended (" + why + "). Choose one in the menu (≡).");
+                    say("This terminal is shown elsewhere now (" + why + ").");
+                    say("Enter: take it back. ≡ or Cmd: another one.");
                 }
             };
             return;
@@ -278,6 +282,11 @@ public:
                 showMenu("Cancelled.");
             }
             return true; // Nothing to type into yet.
+        }
+        if (tabs() && !terminal_ && !takenId_.empty() && (bytes == "\r" || bytes == "\n")) {
+            const std::string id = std::exchange(takenId_, {});
+            openTerminal(id, resumeOffset_); // Taken back: only what it wrote meanwhile comes.
+            return true;
         }
         return tabs() && !terminal_; // Between terminals: nowhere to type.
     }
@@ -755,6 +764,7 @@ private:
     // `replayEnd`: where the replay of its old output ends (from the list); no answers to queries
     // until then (answerQueries).
     void openTerminal(const std::string &id, std::uint64_t offset, std::uint64_t replayEnd = 0) {
+        takenId_.clear();
         const int fd = ssh_ ? ssh_->openStream() : -1;
         if (fd < 0) {
             dropTerminal();
@@ -1101,6 +1111,7 @@ private:
     std::string currentId_;
     std::uint64_t resumeOffset_ = 0;
     std::uint64_t replayEnd_ = 0;
+    std::string takenId_; // The terminal another window took: Enter takes it back.
     std::vector<std::unique_ptr<mobile::ControlCall>> calls_;
     std::vector<Entry> terminals_;
     // The side menu, drawn as a terminal of its own over the left of the screen.

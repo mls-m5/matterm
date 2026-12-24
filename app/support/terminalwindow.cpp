@@ -92,7 +92,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
     // output (drawn as a small reversed terminal, so it shows without telling colours apart).
     TerminalModel downModel(5, 3, 0);
     VtParser downParser(downModel);
-    downParser.feed("\x1b[?25l\x1b[7m\x1b[1;1H     \x1b[2;1H  ↓  \x1b[3;1H     \x1b[0m");
+    downParser.feed("\x1b[?25l\x1b[1;1H     \x1b[2;1H  ↓  \x1b[3;1H     ");
     VtParser barParser0(barModel0), barParser1(barModel1);
     VtParser *barParsers[Keybar::keyRows] = {&barParser0, &barParser1};
     struct Areas {
@@ -210,6 +210,8 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
     // The overlay being uncovered or covered (0 hidden .. 1 shown), and the last one shown: the
     // host keeps it while it covers itself up.
     const TerminalModel *lastOverlay = nullptr;
+    // Set further down, where the selection is: its handles and buttons, and a short note.
+    std::function<void()> drawTouchExtras;
     double overlayOpen = 0;
     Uint64 overlayAt = SDL_GetTicks64();
     const auto draw = [&](const RenderFrame &frame) {
@@ -218,10 +220,21 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
             area.terminal.x, area.terminal.y, area.terminal.w, area.terminal.h);
         backend.render(frame);
         if (const auto down = downButton(); !down.empty()) {
-            backend.setViewport(down.x, down.y, down.w, down.h);
+            // Discreet: a grey a little lighter than the terminal, a light arrow, a thin edge.
+            static const Palette quiet = [&] {
+                Palette p = defaultPalette;
+                p.background = {62, 64, 68};
+                p.foreground = {225, 225, 225};
+                return p;
+            }();
+            backend.drawRect(down, Rgb8{105, 108, 114});
+            backend.setViewport(down.x + 1, down.y + 1, std::max(1, down.w - 2), std::max(1, down.h - 2));
             auto button = downModel.frame(backend.cellHeight());
-            button.palette = &defaultPalette;
+            button.palette = &quiet;
             backend.render(button);
+        }
+        if (drawTouchExtras) {
+            drawTouchExtras();
         }
         // The overlay (side menu, palette) uncovers itself from the left when it opens and covers
         // itself up when it closes, in about a sixth of a second.
@@ -445,6 +458,121 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
             }
         }
     };
+    // A selection made with a finger (src/frontend/textselection.h): a handle under its first
+    // and last cell to drag, and buttons above it: Copy, Line (the whole line, wrapped or not),
+    // Word, All. Nothing is copied until Copy; a short note says it was.
+    bool touchSelecting = false;
+    std::optional<SDL_FingerID> handleFinger, actionFinger;
+    bool handleIsStart = false;
+    std::string note;
+    Uint64 noteUntil = 0;
+    static constexpr std::string_view actionText = "  Copy  Line  Word  All  ";
+    static constexpr int actionAt[] = {2, 8, 14, 20}, actionLength[] = {4, 4, 4, 3};
+    TerminalModel actionModel(actionText.size(), 1, 0), noteModel(10, 1, 0);
+    VtParser actionParser(actionModel), noteParser(noteModel);
+    actionParser.feed("\x1b[?25l\x1b[7m" + std::string(actionText) + "\x1b[0m");
+    struct SelectionGeometry {
+        PixelBox start, end, bar;
+    };
+    // Where the handles and the buttons are now (drawable pixels); nothing without a selection.
+    const auto selectionGeometry = [&]() -> std::optional<SelectionGeometry> {
+        if (!touchSelecting || !selection || !selection->valid(model)) {
+            return std::nullopt;
+        }
+        auto first = selection->anchor, last = selection->end;
+        if (Selection::before(last, first)) {
+            std::swap(first, last);
+        }
+        const auto area = areas().terminal;
+        const int cw = backend.cellWidth(), ch = backend.cellHeight();
+        const auto top = model.firstRetainedRow() + model.viewport().firstRow();
+        const auto onScreen = [&](std::size_t row) -> std::optional<int> {
+            if (row < top || row - top >= model.rows()) {
+                return std::nullopt;
+            }
+            return int(row - top);
+        };
+        SelectionGeometry g;
+        const auto startRow = onScreen(first.row), endRow = onScreen(last.row);
+        if (startRow) {
+            g.start = {area.x + int(first.column) * cw - ch / 2, area.y + (*startRow + 1) * ch, ch, ch};
+        }
+        if (endRow) {
+            g.end = {area.x + int(last.column + 1) * cw - ch / 2, area.y + (*endRow + 1) * ch, ch, ch};
+        }
+        const int w = int(actionText.size()) * cw, h = 2 * ch;
+        int y = startRow ? area.y + *startRow * ch - h - ch / 2 : area.y;
+        if (y < area.y) {
+            y = endRow ? std::min(area.y + area.h - h, area.y + (*endRow + 2) * ch + ch / 2) : area.y;
+        }
+        const int x = std::clamp(area.x + int(first.column) * cw, area.x, std::max(area.x, area.x + area.w - w));
+        g.bar = {x, y, w, h};
+        return g;
+    };
+    const auto selectionAction = [&](int index) {
+        if (!selection || !selection->valid(model)) {
+            return;
+        }
+        auto first = Selection::before(selection->end, selection->anchor) ? selection->end : selection->anchor;
+        if (index == 0) {
+            if (const auto text = selection->text(model)) {
+                SDL_SetClipboardText(text->c_str());
+                note = " Copied ";
+            }
+            else {
+                note = " Too much to copy ";
+            }
+            noteUntil = SDL_GetTicks64() + 1500;
+            selection.reset();
+            touchSelecting = false;
+        }
+        else if (index == 1 || index == 2) {
+            selection = Selection::at(model, first, index == 1 ? 3 : 2);
+        }
+        else if (index == 3) {
+            selection = Selection::all(model);
+        }
+    };
+    drawTouchExtras = [&] {
+        const Rgb8 light{235, 235, 235}, dark{20, 20, 20};
+        const auto lightBox = [&](const PixelBox &box) {
+            backend.drawRect(box, dark);
+            backend.drawRect({box.x + 2, box.y + 2, std::max(0, box.w - 4), std::max(0, box.h - 4)}, light);
+        };
+        if (const auto g = selectionGeometry()) {
+            if (!g->start.empty()) {
+                lightBox(g->start);
+            }
+            if (!g->end.empty()) {
+                lightBox(g->end);
+            }
+            lightBox(g->bar);
+            backend.setViewport(g->bar.x + 2, g->bar.y + (g->bar.h - backend.cellHeight()) / 2,
+                                std::max(1, g->bar.w - 4), backend.cellHeight());
+            auto buttons = actionModel.frame(backend.cellHeight());
+            buttons.palette = &defaultPalette;
+            backend.render(buttons);
+            for (int i = 1; i < 4; ++i) { // Lines between the buttons.
+                backend.drawRect({g->bar.x + (actionAt[i] - 1) * backend.cellWidth(), g->bar.y + g->bar.h / 5, 1,
+                                  g->bar.h - 2 * (g->bar.h / 5)},
+                                 dark);
+            }
+        }
+        if (SDL_GetTicks64() < noteUntil) {
+            const auto area = areas().terminal;
+            const int w = int(note.size()) * backend.cellWidth(), h = 2 * backend.cellHeight();
+            const PixelBox box{area.x + (area.w - w) / 2, area.y + area.h - h - backend.cellHeight(), w, h};
+            if (noteModel.columns() != note.size()) {
+                noteModel.resize(note.size(), 1);
+            }
+            noteParser.feed("\x1b[?25l\x1b[1;1H\x1b[7m" + note + "\x1b[0m");
+            lightBox(box);
+            backend.setViewport(box.x, box.y + (h - backend.cellHeight()) / 2, box.w, backend.cellHeight());
+            auto text = noteModel.frame(backend.cellHeight());
+            text.palette = &defaultPalette;
+            backend.render(text);
+        }
+    };
     const auto applyTouch =
         [&](const std::vector<TouchGesture::Action> &actions) {
             using Kind = TouchGesture::Kind;
@@ -473,6 +601,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
                     // A click for a program that has the mouse; always the
                     // keyboard back (it may have been put away).
                     selection.reset();
+                    touchSelecting = false;
                     if (mouseTracking()) {
                         sendMouse(MouseEvent::Type::Press,
                                   MouseEvent::Button::Left,
@@ -490,10 +619,11 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
                     SDL_StartTextInput();
                     break;
                 case Kind::LongPress:
-                    // The word under the finger; dragging extends it.
+                    // The word under the finger; dragging extends it; then handles and buttons.
                     if (!mouseTracking()) {
                         if (const auto cell = cellHere(false)) {
                             selectAt(selection, model, *cell, false, 2);
+                            touchSelecting = true;
                         }
                     }
                     break;
@@ -505,13 +635,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
                     }
                     break;
                 case Kind::SelectEnd:
-                    // No keys to copy with on a phone: lifting the finger
-                    // copies.
-                    if (selection && selection->valid(model)) {
-                        if (const auto text = selection->text(model)) {
-                            SDL_SetClipboardText(text->c_str());
-                        }
-                    }
+                    // The selection stays, with its handles and Copy (nothing is copied yet).
                     break;
                 case Kind::Pinch: {
                     fling.stop();
@@ -550,6 +674,71 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         const double scaleX = width > 0 ? double(drawableWidth) / width : 1;
         const double scaleY = height > 0 ? double(drawableHeight) / height : 1;
         const bool onBar = !area.bar.empty() && y * scaleY >= area.bar.y;
+        // A finger's selection: its buttons and handles before anything else.
+        if (!host.overlay() && touchSelecting) {
+            if (!selection || !selection->valid(model)) {
+                touchSelecting = false;
+            }
+            else if (const auto g = selectionGeometry(); g && event.type == SDL_FINGERDOWN && !touch.active()) {
+                const double px = x * scaleX, py = y * scaleY;
+                const auto inside = [&](const PixelBox &b, int grow) {
+                    return !b.empty() && px >= b.x - grow && px < b.x + b.w + grow && py >= b.y - grow &&
+                           py < b.y + b.h + grow;
+                };
+                const int grow = backend.cellHeight() / 2;
+                if (inside(g->bar, 0)) {
+                    actionFinger = id;
+                    return true;
+                }
+                if (inside(g->end, grow) || inside(g->start, grow)) {
+                    handleFinger = id;
+                    handleIsStart = !inside(g->end, grow);
+                    fling.stop();
+                    return true;
+                }
+            }
+        }
+        if (actionFinger && *actionFinger == id) {
+            if (event.type == SDL_FINGERUP) {
+                actionFinger.reset();
+                if (const auto g = selectionGeometry()) {
+                    const int column = (int(x * scaleX) - g->bar.x - 2) / std::max(1, backend.cellWidth());
+                    for (int i = 0; i < 4; ++i) {
+                        if (column >= actionAt[i] - 1 && column < actionAt[i] + actionLength[i] + 1 &&
+                            int(y * scaleY) >= g->bar.y && int(y * scaleY) < g->bar.y + g->bar.h) {
+                            selectionAction(i);
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+        if (handleFinger && *handleFinger == id) {
+            if ((event.type == SDL_FINGERMOTION || event.type == SDL_FINGERUP) && selection &&
+                selection->valid(model)) {
+                // The handle hangs under its cell: the cell is one row above the finger.
+                const int cellY = int(y - double(backend.cellHeight()) / std::max(scaleY, 0.001));
+                if (const auto cell = mouseCell(*window, backend, model, int(x), std::max(0, cellY), true)) {
+                    auto first = selection->anchor, last = selection->end;
+                    if (Selection::before(last, first)) {
+                        std::swap(first, last);
+                    }
+                    (handleIsStart ? first : last) = *cell;
+                    if (Selection::before(last, first)) {
+                        std::swap(first, last);
+                        handleIsStart = !handleIsStart;
+                    }
+                    selection->anchor = first;
+                    selection->end = last;
+                    selection->unit = Selection::Unit::Character;
+                    selection->origin.reset();
+                }
+            }
+            if (event.type == SDL_FINGERUP) {
+                handleFinger.reset();
+            }
+            return true;
+        }
         // The ↓ button: back to the newest output.
         if (const auto down = downButton(); !down.empty() && !host.overlay() && event.type == SDL_FINGERDOWN &&
                                             !touch.active() && !barFinger && x * scaleX >= down.x &&

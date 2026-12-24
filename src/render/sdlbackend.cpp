@@ -388,7 +388,7 @@ void SdlBackend::render(const RenderFrame &frame) {
                 top + s.atlas->ascent() - glyph.bearingY,
                 float(glyph.source.w),
                 float(glyph.source.h),
-                ink,
+                glyph.color ? SDL_Color{255, 255, 255, ink.a} : ink,
                 float(glyph.source.x) / s.textureWidth,
                 float(glyph.source.y) / s.textureHeight,
                 float(glyph.source.x + glyph.source.w) / s.textureWidth,

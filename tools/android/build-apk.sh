@@ -75,6 +75,9 @@ fetch SDL2-2.30.9 \
 fetch SDL2_ttf-2.22.0 \
     https://github.com/libsdl-org/SDL_ttf/releases/download/release-2.22.0/SDL2_ttf-2.22.0.tar.gz \
     d48cbd1ce475b9e178206bf3b72d56b66d84d44f64ac05803328396234d67723
+# libpng: FreeType reads the phone's colour emoji with it (they are PNG pictures).
+fetch libpng-1.6.44 https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.44.tar.gz \
+    0ef5b633d0c65f780c4fced27ff832998e71478c13b45dfb6e94f23a82f64f7c
 fetch libssh-0.11.1 https://www.libssh.org/files/0.11/libssh-0.11.1.tar.xz \
     14b7dcc72e91e08151c58b981a7b570ab2663f630e7d2837645d5a9c612c1b79
 case "$crypto" in
@@ -97,7 +100,20 @@ for abi in $abis; do
     out=$build/$abi
     ssh=$build/$abi-ssh-$crypto
     "$root/tools/android/build-ssh.sh" "$ndk" "$abi" "$min_sdk" "$deps" "$ssh" "$crypto"
+    png=$build/$abi-png
+    if [ ! -f "$png/lib/libpng16.a" ]; then
+        rm -rf "$png.build"
+        cmake -S "$deps/libpng-1.6.44" -B "$png.build" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-$min_sdk -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DPNG_SHARED=OFF -DPNG_STATIC=ON -DPNG_TESTS=OFF -DPNG_TOOLS=OFF \
+            -DCMAKE_INSTALL_PREFIX="$png" >/dev/null
+        cmake --build "$png.build" -j"$(nproc 2>/dev/null || echo 4)" >/dev/null
+        cmake --install "$png.build" >/dev/null
+        rm -rf "$png.build"
+    fi
     cmake -S "$root/android" -B "$out" -DCMAKE_BUILD_TYPE=$config -DMATTERM_LIBSSH_PREFIX="$ssh" \
+        -DMATTERM_PNG_PREFIX="$png" \
         -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
         -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-$min_sdk \
         -DMATTERM_SDL2_SOURCE="$sdl" -DMATTERM_SDL2_TTF_SOURCE="$deps/SDL2_ttf-2.22.0" \
@@ -141,6 +157,7 @@ cp "$sdl/LICENSE.txt" "$stage/assets/licenses/SDL2.txt"
 cp "$deps/SDL2_ttf-2.22.0/LICENSE.txt" "$stage/assets/licenses/SDL2_ttf.txt"
 cp "$deps/SDL2_ttf-2.22.0/external/freetype/docs/FTL.TXT" "$stage/assets/licenses/FreeType.txt"
 cp "$deps/libssh-0.11.1/COPYING" "$stage/assets/licenses/libssh.txt"
+cp "$deps/libpng-1.6.44/LICENSE" "$stage/assets/licenses/libpng.txt"
 case "$crypto" in
     mbedtls) cp "$deps/mbedtls-3.6.2/LICENSE" "$stage/assets/licenses/mbedtls.txt" ;;
     openssl) cp "$deps/openssl-3.0.15/LICENSE.txt" "$stage/assets/licenses/openssl.txt" ;;
