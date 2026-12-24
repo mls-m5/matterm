@@ -10,6 +10,7 @@
 #include "framesignature.h"
 #include "inputencoder.h"
 #include "layoutsnapshot.h"
+#include "matterm_build_hash.h" // Written by a build step (cmake/BuildHash.cmake).
 #include "palette.h"
 #include "scriptedlink.h"
 #include "scriptedprogram.h"
@@ -417,6 +418,7 @@ std::string prefixBytes(const App &app) {
 // panes.
 void openPalette(App &app) {
     std::vector<CommandEntry> extra;
+    extra.push_back({"app.about", "About matterm", "Which build this page runs", std::nullopt, {}, {}});
     if (app.localOffered == 1) {
         extra.push_back({"local.open",
                          "Local terminals...",
@@ -585,6 +587,18 @@ void handleAction(App &app, const std::string &action) {
     if (id == "local.open") {
         app.localPick = true;
         askLocalSessions(app);
+    }
+    else if (id == "app.about") {
+        const std::string text = std::string("matterm ") + MATTERM_BUILD_HASH + "\nin the browser";
+        app.layout->pushLayer(std::make_unique<ui::ConfirmDialog>(
+            text,
+            std::vector<ui::ConfirmDialog::Button>{{"Copy", "about.copy:" + text}, {"Close", "about.close"}},
+            1,
+            1));
+        layoutChanged(app, false);
+    }
+    else if (id == "about.copy") {
+        copyToClipboard(argument);
     }
     else if (id == "local.attach" && LayoutSnapshot::validId(argument)) {
         // A new tab whose terminal is the laptop's: the server bridges "local:<id>" to the daemon.

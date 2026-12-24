@@ -86,26 +86,20 @@ add_library(matterm::chat ALIAS chatcore)
 target_compile_features(chatcore PUBLIC cxx_std_17)
 target_include_directories(chatcore PUBLIC src/chat)
 
-# The commit this build comes from, shown in version messages and lists (never decides anything).
-# Taken when cmake runs; "unknown" without git.
+# The commit this build comes from, shown in version messages, lists and "About matterm"
+# (never decides anything). A build step writes it to a header (cmake/BuildHash.cmake), so it
+# follows every commit without configuring again; what shows it links matterm::buildhash.
 find_package(Git QUIET)
-set(MATTERM_BUILD_HASH "unknown")
-if(GIT_FOUND)
-    execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse --short=8 HEAD
-        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} OUTPUT_VARIABLE git_hash
-        OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE git_status)
-    if(git_status EQUAL 0 AND NOT git_hash STREQUAL "")
-        set(MATTERM_BUILD_HASH ${git_hash})
-        # Uncommitted changes to tracked files: the hash says so (the build is not that commit).
-        execute_process(COMMAND ${GIT_EXECUTABLE} status --porcelain --untracked-files=no
-            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} OUTPUT_VARIABLE git_changes
-            OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-        if(NOT git_changes STREQUAL "")
-            set(MATTERM_BUILD_HASH "${git_hash}-dirty")
-        endif()
-    endif()
-endif()
-add_compile_definitions(MATTERM_BUILD_HASH="${MATTERM_BUILD_HASH}")
+set(MATTERM_BUILD_HASH_HEADER ${CMAKE_CURRENT_BINARY_DIR}/generated/matterm_build_hash.h)
+add_custom_target(matterm_buildhash_header
+    COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR} -DOUT=${MATTERM_BUILD_HASH_HEADER}
+            "-DGIT=${GIT_EXECUTABLE}" -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildHash.cmake
+    BYPRODUCTS ${MATTERM_BUILD_HASH_HEADER}
+    COMMENT "Reading the commit for the build hash")
+add_library(matterm_buildhash INTERFACE)
+add_library(matterm::buildhash ALIAS matterm_buildhash)
+add_dependencies(matterm_buildhash matterm_buildhash_header)
+target_include_directories(matterm_buildhash INTERFACE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 
 # tty: the terminal drawing layer (cell buffer in, smallest VT update out, colour
 # reduction, key and mouse decoding) with no matterm types, meant to stand alone
@@ -300,6 +294,7 @@ if(UNIX AND TARGET ptysession)
     target_include_directories(attachtty PUBLIC app src/frontend src/daemon)
     target_link_libraries(attachtty PUBLIC matterm::transport matterm::unixchannel matterm::vt matterm::terminal
                                            matterm::ttyposix matterm::ttymatterm)
+    target_link_libraries(attachtty PRIVATE matterm::buildhash)
 endif()
 
 # matmux: matterm --attach-tty plus --daemon-list/--daemon-stop in one file without SDL,

@@ -1,3 +1,4 @@
+#include "about.h"
 #include "daemonclient.h"
 #include "daemonfixture.h"
 #include "mls-unit-test/unittest.h"
@@ -275,6 +276,52 @@ TEST_CASE("GetActivity/Activity round-trip, and a daemon says whether a client "
     }
     EXPECT(!ask().attachedNow);
     EXPECT(ask().secondsSinceClient < 5u);
+}
+
+TEST_CASE("The build hash is the commit that was built, not the one cmake last saw") {
+    // A build step writes it (cmake/BuildHash.cmake); before, a commit after configuring kept
+    // the old hash in the version.
+    const std::string command =
+        std::string("git -C '") + MATTERM_SOURCE_DIR + "' rev-parse --short=8 HEAD 2>/dev/null";
+    std::string head;
+    if (FILE *p = ::popen(command.c_str(), "r")) {
+        char buffer[64] = {};
+        if (std::fgets(buffer, sizeof buffer, p))
+            head = buffer;
+        ::pclose(p);
+    }
+    while (!head.empty() && (head.back() == '\n' || head.back() == '\r'))
+        head.pop_back();
+    if (head.empty())
+        return; // No git here: the hash is "unknown" and nothing to compare.
+    EXPECT_EQ(mtd::ownVersion().hash.substr(0, 8), head);
+}
+
+TEST_CASE("About names this build and the daemon, and says how they relate") {
+    mtd::Version mine;
+    mine.breaking = 3;
+    mine.additive = 7;
+    mine.hash = "5f82ff31";
+    EXPECT_EQ(aboutText(mine, std::nullopt), std::string("matterm 1.3.7+5f82ff31"));
+    AboutDaemon none;
+    EXPECT(aboutText(mine, none).find("\ndaemon none: the programs run in this window") !=
+           std::string::npos);
+    AboutDaemon gone{AboutDaemon::State::Unreachable, {}, "connection refused"};
+    EXPECT(aboutText(mine, gone).find("not reachable (connection refused)") != std::string::npos);
+    AboutDaemon same{AboutDaemon::State::Running, mine, {}};
+    EXPECT(aboutText(mine, same).find("1.3.7+5f82ff31 (the same build)") != std::string::npos);
+    AboutDaemon other = same;
+    other.version.hash = "aaaaaaaa";
+    EXPECT(aboutText(mine, other).find("another build") != std::string::npos);
+    AboutDaemon older = same;
+    older.version.additive = 6;
+    EXPECT(aboutText(mine, older).find("--daemon-upgrade") != std::string::npos);
+    AboutDaemon newer = same;
+    newer.version.additive = 8;
+    EXPECT(aboutText(mine, newer).find("newer") != std::string::npos);
+    AboutDaemon broken = same;
+    broken.version.breaking = 4;
+    EXPECT(aboutText(mine, broken).find("incompatible") != std::string::npos);
 }
 
 TEST_SUIT_END

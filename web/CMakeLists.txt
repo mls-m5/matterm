@@ -62,6 +62,14 @@ add_custom_target(matterm-web-aboutstats
             -P ${root}/cmake/AboutStats.cmake
     BYPRODUCTS ${about_header})
 add_dependencies(matterm-web-core matterm-web-aboutstats)
+# The commit for "About matterm" (the same script as the native build).
+find_package(Git QUIET)
+set(build_hash_header ${CMAKE_CURRENT_BINARY_DIR}/generated/matterm_build_hash.h)
+add_custom_target(matterm-web-buildhash
+    COMMAND ${CMAKE_COMMAND} -DROOT=${root} -DOUT=${build_hash_header} "-DGIT=${GIT_EXECUTABLE}"
+            -P ${root}/cmake/BuildHash.cmake
+    BYPRODUCTS ${build_hash_header})
+add_dependencies(matterm-web-core matterm-web-buildhash)
 target_include_directories(matterm-web-core PUBLIC
     ${root}/src ${root}/src/core ${root}/src/render ${root}/src/terminal
     ${root}/src/terminal/vt ${root}/src/protocol ${root}/src/transport

@@ -1,9 +1,6 @@
 #include "control.h"
+#include "matterm_build_hash.h" // Written by a build step (cmake/BuildHash.cmake).
 #include "version.h"
-
-#ifndef MATTERM_BUILD_HASH
-#define MATTERM_BUILD_HASH "unknown"
-#endif
 
 namespace mtd {
 

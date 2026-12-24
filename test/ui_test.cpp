@@ -496,4 +496,12 @@ TEST_CASE("The which-key box lists the keys after the prefix, one line per comma
     }
 }
 
+TEST_CASE("A dialog text keeps its line breaks") {
+    const auto lines = ui::dialog_detail::wrap("matterm 1.3.7+abc\ndaemon none", 40);
+    EXPECT_EQ(lines.size(), std::size_t(2));
+    EXPECT(lines[0] == U"matterm 1.3.7+abc");
+    EXPECT(lines[1] == U"daemon none");
+    EXPECT_EQ(ui::dialog_detail::wrap("a\n\nb", 40).size(), std::size_t(3));
+}
+
 TEST_SUIT_END

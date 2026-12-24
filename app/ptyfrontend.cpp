@@ -1,4 +1,5 @@
 #include "ptyfrontend.h"
+#include "about.h"
 #include "autoreattach.h"
 #include "attachreplacement.h"
 #include "daemonconnect.h"
@@ -1456,6 +1457,12 @@ int runPtyFrontend(const char *font,
              std::nullopt,
              {},
              {}},
+            {"app.about",
+             "About matterm",
+             "Which build this is, and which daemon the window uses",
+             std::nullopt,
+             {},
+             {}},
         };
         for (auto &entry : sessionCommandEntries()) {
             extra.push_back(std::move(entry));
@@ -1714,6 +1721,32 @@ int runPtyFrontend(const char *font,
                 notify("no room for a settings tab");
             else
                 workspace.setUserTitle(workspace.activeIndex(), "Settings");
+        }
+        else if (id == "app.about") {
+            AboutDaemon daemon;
+            if (daemonOptions.enabled) {
+                std::string error;
+                if (const auto info = probeDaemon(daemonPath, error, 1500)) {
+                    daemon.state = AboutDaemon::State::Running;
+                    daemon.version = info->version;
+                }
+                else {
+                    daemon.state = AboutDaemon::State::Unreachable;
+                    daemon.error = error;
+                }
+            }
+            const std::string text = aboutText(mtd::ownVersion(), daemon);
+            wv.pushLayer(std::make_unique<ui::ConfirmDialog>(
+                text,
+                std::vector<ui::ConfirmDialog::Button>{{"Copy", "about.copy:" + text},
+                                                       {"Close", "about.close"}},
+                1,
+                1));
+        }
+        else if (id == "about.copy") {
+            clipboardError = SDL_SetClipboardText(argument.c_str()) == 0 ? "" : "clipboard copy failed";
+        }
+        else if (id == "about.close") {
         }
         else if (id == "settings.reload") {
             const auto event = settingsWatch.reloadNow();

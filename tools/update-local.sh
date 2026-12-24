@@ -26,8 +26,8 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$compile" = 1 ]; then
-    # Configure again: the build hash in the version is taken when cmake configures, so a
-    # build after a pull without it would carry the old commit's name.
+    # Configure first, for a fresh checkout or new build options (the build hash itself is
+    # read by a build step).
     cmake -S "$root" -B "$build" >/dev/null
     cmake --build "$build" --target matmux matterm-daemon -j"$(nproc 2>/dev/null || echo 4)"
 fi

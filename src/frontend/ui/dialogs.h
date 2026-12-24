@@ -34,7 +34,7 @@ inline void frame(CellBuffer &cells, int columns, int rows) {
     }
 }
 
-// Words wrapped to `width` cells, long words cut; ASCII and UTF-8 bytes are treated one per cell
+// Words wrapped to `width` cells, long words cut, a newline starts a new line; ASCII and UTF-8 bytes are treated one per cell
 // only for ASCII, anything else is shown as '?' (the text here is built by the app, but a program
 // name inside it is not trusted to be printable).
 inline std::vector<std::u32string> wrap(const std::string &text, int width) {
@@ -61,6 +61,12 @@ inline std::vector<std::u32string> wrap(const std::string &text, int width) {
     };
     for (const char ch : text) {
         const auto c = static_cast<unsigned char>(ch);
+        if (c == '\n') { // A line of its own.
+            flushWord();
+            lines.push_back(line);
+            line.clear();
+            continue;
+        }
         if (c == ' ') flushWord();
         else word += (c < 0x20 || c >= 0x7f) ? U'?' : char32_t(c);
     }
