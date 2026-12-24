@@ -165,6 +165,10 @@ TEST_CASE("A computer with a bad field is not saved") {
     c = sample();
     c.jump = "a b";
     EXPECT(!computerProblem(c).empty());
+    c = sample();
+    c.host = "räksmörgås.se"; // Kept as typed; ssh gets xn--rksmrgs-5wao1o.se.
+    c.jump = "me@smörgås.se:2222";
+    EXPECT(computerProblem(c).empty());
 }
 
 TEST_CASE("The list shows the computers; a number connects") {

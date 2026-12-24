@@ -11,7 +11,8 @@ getting only the output it missed.
 It starts with the list of computers, typed like a shell:
 
 - `n` adds a computer, asking field by field (Enter keeps what is in brackets):
-  - host (a name or an address), user, port;
+  - host (a name or an address; a name with å, ä, ö and the like works: it is kept as typed and
+    connected to in the form DNS takes, `xn--...`), user, port;
   - **jump host**: `[user@]host[:port]` of a computer to go through (ssh's ProxyJump), `-` for none.
     The app logs in there as on the computer: its host key is asked about the first time, then the
     phone's key, else a password (and the app offers to authorize its key there too);

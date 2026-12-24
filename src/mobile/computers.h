@@ -5,6 +5,7 @@
 //   matterm-computer-2 <name> <host> <port> <user> <jump> <mode> <forwards>
 // (version 1 had no forwards.)
 
+#include "punycode.h"
 #include "sshhost.h"
 
 #include <charconv>
@@ -149,7 +150,9 @@ inline std::string computerProblem(const Computer &c) {
     if (c.name.empty() || c.name.size() > 40 || c.name.find_first_of("\t\n\r") != std::string::npos) {
         return "the name must be 1 to 40 characters";
     }
-    if (!frontend::safeSshHost(c.host) || c.host.find('@') != std::string::npos) {
+    // åäö and the like are fine: they go to ssh as Punycode (frontend/punycode.h).
+    const auto host = frontend::asciiHost(c.host);
+    if (!host || !frontend::safeSshHost(*host) || c.host.find('@') != std::string::npos) {
         return "the host is a name or an address, without user@";
     }
     if (c.port < 1 || c.port > 65535) {
@@ -158,7 +161,8 @@ inline std::string computerProblem(const Computer &c) {
     if (!validUser(c.user)) {
         return "the user name has letters, digits, '.', '_' and '-'";
     }
-    if (!c.jump.empty() && !frontend::safeSshHost(c.jump)) {
+    const auto jump = frontend::asciiDestination(c.jump);
+    if (!c.jump.empty() && (!jump || !frontend::safeSshHost(*jump))) {
         return "the jump host is [user@]host[:port]";
     }
     return {};

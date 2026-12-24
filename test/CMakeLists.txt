@@ -438,6 +438,11 @@ if(BUILD_TESTING)
     target_include_directories(sshconfighosts_test PRIVATE ${PROJECT_SOURCE_DIR}/src/frontend)
     add_test(NAME ssh_config_hosts COMMAND sshconfighosts_test)
 
+    add_executable(punycode_test punycode_test.cpp)
+    target_link_libraries(punycode_test PRIVATE mls_unit_test_main)
+    target_include_directories(punycode_test PRIVATE ${PROJECT_SOURCE_DIR}/src/frontend)
+    add_test(NAME punycode COMMAND punycode_test)
+
     add_executable(mobile_test mobile_test.cpp)
     target_link_libraries(mobile_test PRIVATE mls_unit_test_main matterm::transport)
     target_include_directories(mobile_test PRIVATE ${PROJECT_SOURCE_DIR}/src/mobile ${PROJECT_SOURCE_DIR}/src/frontend)

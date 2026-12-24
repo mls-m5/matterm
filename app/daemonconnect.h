@@ -6,6 +6,7 @@
 #include "daemonadmin.h"
 #include "daemonchoice.h"
 #include "perflog.h"
+#include "punycode.h"
 #include "ptyfrontend.h"
 #include "serverwindow.h"
 #include "sshtunnel.h"
@@ -57,7 +58,8 @@ inline std::unique_ptr<frontend::SshTunnel> openDaemonTunnel(
                                'P',
                                "Connecting to " + options.host + " via SSH...");
     frontend::SshTunnelOptions tunnelOptions;
-    tunnelOptions.host = options.host;
+    // åäö in the host name: as DNS takes it (xn--...), which ssh does not do itself.
+    tunnelOptions.host = frontend::asciiDestination(options.host).value_or(options.host);
     tunnelOptions.timing = sshStartupTiming(options.perfLog);
     tunnelOptions.sshArguments = options.sshArguments;
     tunnelOptions.install = options.installAlways

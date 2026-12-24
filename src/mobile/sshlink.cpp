@@ -1,5 +1,6 @@
 #include "sshlink.h"
 
+#include "punycode.h"
 #include "remotescript.h"
 
 #include <libssh/callbacks.h>
@@ -213,7 +214,9 @@ private:
         int port = c.port;
         bool no = false;
         const std::string unused = setup_.knownHosts + ".none";
-        ssh_options_set(session_, SSH_OPTIONS_HOST, c.host.c_str());
+        // A name with åäö as DNS takes it (xn--...); also what known_hosts keeps.
+        const std::string host = frontend::asciiHost(c.host).value_or(c.host);
+        ssh_options_set(session_, SSH_OPTIONS_HOST, host.c_str());
         ssh_options_set(session_, SSH_OPTIONS_PORT, &port);
         ssh_options_set(session_, SSH_OPTIONS_USER, c.user.c_str());
         ssh_options_set(session_, SSH_OPTIONS_TIMEOUT, &timeout);
@@ -288,7 +291,7 @@ private:
     // password), then a channel from it to the computer, joined to session_ by a socket pair.
     bool openJump(std::string &reason) {
         const auto &c = setup_.computer;
-        std::string spec = c.jump, user = c.user;
+        std::string spec = frontend::asciiDestination(c.jump).value_or(c.jump), user = c.user;
         int port = 22;
         if (const auto at = spec.rfind('@'); at != std::string::npos) {
             user = spec.substr(0, at);
@@ -338,7 +341,8 @@ private:
             return fail("Jump host: " + reason);
         }
         ssh_channel channel = ssh_channel_new(jump);
-        if (!channel || ssh_channel_open_forward(channel, c.host.c_str(), c.port, "127.0.0.1", 0) != SSH_OK) {
+        const std::string target = frontend::asciiHost(c.host).value_or(c.host);
+        if (!channel || ssh_channel_open_forward(channel, target.c_str(), c.port, "127.0.0.1", 0) != SSH_OK) {
             if (channel) {
                 ssh_channel_free(channel);
             }

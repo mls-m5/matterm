@@ -34,6 +34,7 @@
 #include "splitdecoration.h"
 #include "graphicsforward.h"
 #include "portforward.h"
+#include "punycode.h"
 #include "sshconfighosts.h"
 #include "sshtunnel.h"
 #include "tty/utf8.h"
@@ -1806,7 +1807,9 @@ int runPtyFrontend(const char *font,
                 "SSH host (user@host or a Host from ~/.ssh/config)", "", "server.connect.new:", false, 128));
         }
         else if (id == "server.connect.new") {
-            if (!safeSshHost(argument)) {
+            // åäö are fine: the connection uses the name as DNS takes it (frontend/punycode.h).
+            const auto ascii = frontend::asciiDestination(argument);
+            if (!ascii || !safeSshHost(*ascii)) {
                 notify("Invalid SSH host; use a host or user@host without "
                        "spaces or options");
             }
