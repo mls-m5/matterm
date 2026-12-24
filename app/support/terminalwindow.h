@@ -44,6 +44,8 @@ public:
     virtual void reset() = 0;
     // A bigger (positive) or smaller font, in steps as a pinch makes them.
     virtual void zoom(int steps) = 0;
+    // A short note over the terminal for a moment ("Copied").
+    virtual void note(const std::string &text) = 0;
 };
 
 class TerminalWindowHost {

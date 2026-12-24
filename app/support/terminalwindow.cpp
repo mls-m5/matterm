@@ -307,6 +307,12 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         void reset() override {
             resetNow();
         }
+        std::function<void(const std::string &)> noteNow;
+        void note(const std::string &text) override {
+            if (noteNow) {
+                noteNow(text);
+            }
+        }
         std::function<void(int)> zoomNow;
         void zoom(int steps) override {
             if (zoomNow) {
@@ -516,8 +522,8 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         auto first = Selection::before(selection->end, selection->anchor) ? selection->end : selection->anchor;
         if (index == 0) {
             if (const auto text = selection->text(model)) {
-                SDL_SetClipboardText(text->c_str());
-                note = " Copied ";
+                note = SDL_SetClipboardText(text->c_str()) == 0 ? std::string(" Copied ")
+                                                               : " Could not copy: " + std::string(SDL_GetError()).substr(0, 40) + " ";
             }
             else {
                 note = " Too much to copy ";
@@ -532,6 +538,10 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         else if (index == 3) {
             selection = Selection::all(model);
         }
+    };
+    screen.noteNow = [&](const std::string &text) {
+        note = " " + text.substr(0, 60) + " ";
+        noteUntil = SDL_GetTicks64() + 2000;
     };
     drawTouchExtras = [&] {
         const Rgb8 light{235, 235, 235}, dark{20, 20, 20};
@@ -560,7 +570,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         }
         if (SDL_GetTicks64() < noteUntil) {
             const auto area = areas().terminal;
-            const int w = int(note.size()) * backend.cellWidth(), h = 2 * backend.cellHeight();
+            const int w = std::min(area.w, int(note.size()) * backend.cellWidth()), h = 2 * backend.cellHeight();
             const PixelBox box{area.x + (area.w - w) / 2, area.y + area.h - h - backend.cellHeight(), w, h};
             if (noteModel.columns() != note.size()) {
                 noteModel.resize(note.size(), 1);

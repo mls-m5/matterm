@@ -1051,11 +1051,17 @@ private:
                     return true;
                 }
             }
+            const std::size_t bridgesBefore = bridges_.size();
             active = pumpBridges() || active;
-            if (!ssh_is_connected(session_)) {
+            // A connection that died shows here first (a dead socket breaks the bridges, which are
+            // not themselves a reason to stop).
+            if (!ssh_is_connected(session_) || (ssh_get_status(session_) & (SSH_CLOSED | SSH_CLOSED_ERROR))) {
                 return lost(reason);
             }
-            if (active) {
+            if (bridges_.size() < bridgesBefore) {
+                probe = true; // A stream ended: is the connection still there?
+            }
+            if (active && !probe) {
                 lastCheck = Clock::now();
                 continue;
             }

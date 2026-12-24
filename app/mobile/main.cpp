@@ -158,6 +158,16 @@ public:
         else if (state_ == State::Ssh) {
             wasConnected_ = wasConnected_ || ssh_->connected();
             ssh_->poll();
+            if (streamClosedAt_ != 0 && state_ == State::Ssh && ssh_ && !ssh_->lost() && ssh_->connected() &&
+                now - streamClosedAt_ > 6000) {
+                // The connection answers: another window took the terminal; it can be taken
+                // back from where its output stopped here.
+                streamClosedAt_ = 0;
+                takenId_ = currentId_;
+                dropTerminal();
+                say("This terminal is shown elsewhere now (" + streamWhy_ + ").");
+                say("Enter: take it back. ≡ or Cmd: another one.");
+            }
             if (terminal_) {
                 terminal_->tick();
                 if (!terminal_->id().empty()) {
@@ -175,10 +185,14 @@ public:
             connect(true);
         }
         // What a link's callback decided, done now that no callback runs.
-        while (next_) {
-            auto step = std::move(next_);
-            next_ = {};
-            step();
+        // In order: two can come from one frame (the connection lost, and with it the
+        // terminal's stream), and neither may hide the other.
+        while (!next_.empty()) {
+            auto due = std::move(next_);
+            next_.clear();
+            for (auto &step : due) {
+                step();
+            }
         }
     }
 
@@ -197,48 +211,49 @@ public:
 
     void exited(int code) override {
         if (state_ == State::Demo || state_ == State::Local) {
-            next_ = [this] { showMenu(""); };
+            later([this] { showMenu(""); });
         }
         else if (state_ == State::Ssh && tabs()) {
             // The program in the terminal shown ended: show the most recent other one (or a new
             // one when it was the last).
             const std::string ended = currentId_;
-            next_ = [this, ended] {
+            later([this, ended] {
                 dropTerminal();
                 currentId_.clear();
                 refreshList(ended);
-            };
+            });
         }
         else if (state_ == State::Ssh) {
             // matmux ended: Ctrl+B d, or its last terminal closed. Not a lost connection.
-            next_ = [this, code] {
+            later([this, code] {
                 // A failure's message is on the screen, which the list replaces: keep its end.
                 showMenu(code == 0 ? "" : lastLines(5) + "It ended with code " + std::to_string(code) + ".");
-            };
+            });
         }
     }
 
     void closed(std::string_view reason) override {
         if (state_ == State::Local) {
-            next_ = [this] { showMenu(""); };
+            later([this] { showMenu(""); });
             return;
         }
         if (state_ != State::Ssh) {
             return;
         }
         if (tabs()) {
-            // The terminal's stream ended while the ssh connection lives: the daemon went away.
+            // The terminal's stream ended. Either the connection died (the phone slept: then the
+            // ssh link says so within seconds and the app connects again), or it lives and another
+            // window took the terminal over. The link is asked at once; only a connection that
+            // still answers after a few seconds means a takeover.
             const std::string why(reason);
-            next_ = [this, why] {
-                if (ssh_ && !ssh_->lost() && ssh_->connected()) {
-                    // Usually another window took the terminal over (the desktop, matmux): it can
-                    // be taken back, from where its output stopped here.
-                    takenId_ = currentId_;
-                    dropTerminal();
-                    say("This terminal is shown elsewhere now (" + why + ").");
-                    say("Enter: take it back. ≡ or Cmd: another one.");
+            later([this, why] {
+                if (!ssh_) {
+                    return;
                 }
-            };
+                streamWhy_ = why;
+                streamClosedAt_ = SDL_GetTicks64();
+                ssh_->probe();
+            });
             return;
         }
         sshClosed(std::string(reason));
@@ -359,7 +374,7 @@ public:
     // in order (keys typed as on the keyboard; text waited for on the screen, up to 30 s each; a
     // row of the side menu tapped, opening it first).
     struct Step {
-        enum class Kind { Type, Expect, Menu, Palette } kind = Kind::Type;
+        enum class Kind { Type, Expect, Menu, Palette, Wait } kind = Kind::Type;
         std::string text;
     };
     std::vector<Step> steps;
@@ -396,6 +411,13 @@ public:
                     link()->sendInput(step.text);
                 }
                 frame();
+                continue;
+            }
+            if (step.kind == Step::Kind::Wait) {
+                const auto until = SDL_GetTicks64() + Uint64(std::atoi(step.text.c_str()));
+                while (SDL_GetTicks64() < until) {
+                    frame();
+                }
                 continue;
             }
             if (step.kind == Step::Kind::Palette) {
@@ -503,21 +525,21 @@ private:
         if (request.kind == Kind::Save) {
             computers_ = launcher_->computers();
             if (!writeFile(path("computers"), mobile::formatComputers(computers_))) {
-                next_ = [this] { showMenu("Could not save the list in " + data_ + "."); };
+                later([this] { showMenu("Could not save the list in " + data_ + "."); });
             }
         }
         else if (request.kind == Kind::LocalShell) {
-            next_ = [this] { openLocalShell(); };
+            later([this] { openLocalShell(); });
         }
         else if (request.kind == Kind::CopyKey) {
             SDL_SetClipboardText(publicKey_.c_str());
         }
         else if (request.kind == Kind::ImportKey) {
             const std::string text = request.text;
-            next_ = [this, text] { importKey(text); };
+            later([this, text] { importKey(text); });
         }
         else if (request.kind == Kind::Demo) {
-            next_ = [this] {
+            later([this] {
                 fakeos::Config pretend;
                 pretend.columns = screen_->columns();
                 pretend.rows = screen_->rows();
@@ -527,7 +549,7 @@ private:
                 screen_->reset();
                 demo_ = program(std::make_unique<fakeos::ScriptedProgram>(pretend));
                 state_ = State::Demo;
-            };
+            });
         }
         else if (request.index < computers_.size()) {
             computer_ = request.index;
@@ -535,7 +557,7 @@ private:
             modeOverride_.reset();
             messages_.clear();
             messagesBegan_ = SDL_GetTicks64();
-            next_ = [this] { connect(false); };
+            later([this] { connect(false); });
         }
     }
 
@@ -621,18 +643,18 @@ private:
             TerminalLink::Events events;
             events.closed = [this](std::string_view reason) {
                 const std::string why(reason);
-                next_ = [this, why] { sshClosed(why); };
+                later([this, why] { sshClosed(why); });
             };
             ssh_->setEvents(std::move(events));
             ssh_->onDaemon = [this](const std::string &) {
-                next_ = [this] {
+                later([this] {
                     if (!currentId_.empty()) {
                         openTerminal(currentId_, resumeOffset_); // Back after a lost connection.
                     }
                     else {
                         refreshList({});
                     }
-                };
+                });
             };
         }
         state_ = State::Ssh;
@@ -670,11 +692,11 @@ private:
                     if (!terminal_ && show) {
                         // Without the protocol, matmux in a terminal still works (one at a time).
                         say("Using matmux instead (no side menu of terminals) ...");
-                        next_ = [this] {
+                        later([this] {
                             modeOverride_ = mobile::Computer::Mode::Matmux;
                             ssh_.reset();
                             connect(true);
-                        };
+                        });
                     }
                     return;
                 }
@@ -772,6 +794,7 @@ private:
     // until then (answerQueries).
     void openTerminal(const std::string &id, std::uint64_t offset, std::uint64_t replayEnd = 0) {
         takenId_.clear();
+        streamClosedAt_ = 0;
         const int fd = ssh_ ? ssh_->openStream() : -1;
         if (fd < 0) {
             dropTerminal();
@@ -923,13 +946,13 @@ private:
             drawMenu();
         }
         else if (id == "disconnect") {
-            next_ = [this] { showMenu("Disconnected."); };
+            later([this] { showMenu("Disconnected."); });
         }
         else if (id == "connect") {
             handle(mobile::Launcher::Request{mobile::Launcher::Request::Kind::Connect, std::size_t(std::atoi(words.c_str()))});
         }
         else if (id == "shell") {
-            next_ = [this] { openLocalShell(); };
+            later([this] { openLocalShell(); });
         }
         else if (id == "demo") {
             handle(mobile::Launcher::Request{mobile::Launcher::Request::Kind::Demo});
@@ -984,7 +1007,7 @@ private:
             break;
         case Action::Disconnect:
             menuOpen_ = false;
-            next_ = [this] { showMenu("Disconnected."); };
+            later([this] { showMenu("Disconnected."); });
             break;
         case Action::Messages:
             break; // The menu shows them itself.
@@ -994,7 +1017,12 @@ private:
                 all += m + "\n";
             }
             all += "-- details --\n" + mobile::recentTrace();
-            SDL_SetClipboardText(all.c_str());
+            if (SDL_SetClipboardText(all.c_str()) == 0) {
+                screen_->note("Messages copied");
+            }
+            else {
+                screen_->note(std::string("Could not copy: ") + SDL_GetError());
+            }
             break;
         }
         }
@@ -1012,6 +1040,7 @@ private:
     }
 
     void lostConnection(const std::string &why) {
+        streamClosedAt_ = 0;
         dropTerminal(); // Keeps the offset: only what was missed comes after connecting again.
         calls_.clear();
         ssh_.reset();
@@ -1106,7 +1135,10 @@ private:
     std::size_t computer_ = 0;
     std::optional<mobile::SshLink::Question> asking_;
     std::string typed_;
-    std::function<void()> next_;
+    std::vector<std::function<void()>> next_; // What callbacks decided, done in tick() (later()).
+    void later(std::function<void()> step) {
+        next_.push_back(std::move(step));
+    }
     int attempts_ = 0;
     Uint64 retryAt_ = 0;
     bool wasConnected_ = false;
@@ -1119,6 +1151,8 @@ private:
     std::uint64_t resumeOffset_ = 0;
     std::uint64_t replayEnd_ = 0;
     std::string takenId_; // The terminal another window took: Enter takes it back.
+    Uint64 streamClosedAt_ = 0; // When the shown terminal's stream ended (0: it did not).
+    std::string streamWhy_;
     std::vector<std::unique_ptr<mobile::ControlCall>> calls_;
     std::vector<Entry> terminals_;
     // The side menu, drawn as a terminal of its own over the left of the screen.
@@ -1169,6 +1203,9 @@ int main(int argc, char **argv) {
         }
         else if (arg == "--smoke-test") {
             config.hidden = true;
+        }
+        else if (arg == "--wait" && i + 1 < argc) {
+            steps.push_back({MobileHost::Step::Kind::Wait, argv[++i]}); // Milliseconds.
         }
         else if (arg == "--palette" && i + 1 < argc) {
             steps.push_back({MobileHost::Step::Kind::Palette, argv[++i]});
