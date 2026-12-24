@@ -11,7 +11,7 @@ import org.libsdl.app.SDLActivity;
 public class MattermActivity extends SDLActivity {
     @Override
     protected String[] getLibraries() {
-        return new String[] {"SDL2", "main"};
+        return new String[] {"SDL2", "ssh", "main"};
     }
 
     @Override

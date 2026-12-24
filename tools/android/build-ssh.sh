@@ -1,0 +1,67 @@
+#!/bin/sh
+# Builds libssh for one Android ABI into PREFIX (android/README.md "ssh"): libssh.so (LGPL-2.1: a
+# library of its own in the APK, so it can be replaced) with its crypto linked in. Called by
+# tools/android/build-apk.sh; does nothing when PREFIX already has the result.
+#   tools/android/build-ssh.sh NDK ABI MIN_SDK SOURCES PREFIX CRYPTO
+#   CRYPTO   mbedtls (default in build-apk.sh: small) or openssl (OpenSSL 3, as on the desktop)
+#   SOURCES  where the pinned source releases are unpacked (build-apk.sh fetches them)
+set -eu
+ndk=$1 abi=$2 min_sdk=$3 sources=$4 prefix=$5 crypto=$6
+[ -f "$prefix/lib/libssh.so" ] && [ "$(cat "$prefix/crypto" 2>/dev/null)" = "$crypto" ] && exit 0
+rm -rf "$prefix"
+mkdir -p "$prefix"
+work=$prefix.build
+rm -rf "$work"
+jobs=$(nproc 2>/dev/null || echo 4)
+toolchain="-DCMAKE_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake -DANDROID_ABI=$abi
+           -DANDROID_PLATFORM=android-$min_sdk -DCMAKE_BUILD_TYPE=Release
+           -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_INSTALL_PREFIX=$prefix
+           -DCMAKE_FIND_ROOT_PATH=$prefix"
+
+case "$crypto" in
+mbedtls)
+    # shellcheck disable=SC2086
+    cmake -S "$sources/mbedtls-3.6.2" -B "$work/mbedtls" $toolchain \
+        -DENABLE_PROGRAMS=OFF -DENABLE_TESTING=OFF -DUSE_SHARED_MBEDTLS_LIBRARY=OFF \
+        -DUSE_STATIC_MBEDTLS_LIBRARY=ON -DMBEDTLS_FATAL_WARNINGS=OFF >/dev/null
+    cmake --build "$work/mbedtls" -j"$jobs" >/dev/null
+    cmake --install "$work/mbedtls" >/dev/null
+    with="-DWITH_MBEDTLS=ON -DMBEDTLS_ROOT_DIR=$prefix"
+    ;;
+openssl)
+    # OpenSSL's own build, with the NDK's clang (its Configure knows the android-* targets).
+    case "$abi" in
+        arm64-v8a) target=android-arm64 ;;
+        x86_64) target=android-x86_64 ;;
+        armeabi-v7a) target=android-arm ;;
+        x86) target=android-x86 ;;
+        *) echo "no OpenSSL target for $abi" >&2; exit 1 ;;
+    esac
+    mkdir -p "$work"
+    cp -r "$sources/openssl-3.0.15" "$work/openssl"
+    (cd "$work/openssl" &&
+        ANDROID_NDK_ROOT=$ndk PATH=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH \
+            ./Configure "$target" -D__ANDROID_API__="$min_sdk" no-shared no-tests \
+            no-engine no-dso --prefix="$prefix" --libdir=lib >/dev/null &&
+        ANDROID_NDK_ROOT=$ndk PATH=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH \
+            make -j"$jobs" build_libs >/dev/null &&
+        make install_dev >/dev/null)
+    with="-DOPENSSL_ROOT_DIR=$prefix -DOPENSSL_USE_STATIC_LIBS=ON"
+    ;;
+*)
+    echo "unknown crypto: $crypto (mbedtls or openssl)" >&2
+    exit 2
+    ;;
+esac
+
+# libssh: a client only. No GSSAPI, zlib, server, SFTP, examples or running commands from its
+# configuration; ProxyJump works in-process. Android's C library lacks the old name S_IWRITE.
+# shellcheck disable=SC2086
+cmake -S "$sources/libssh-0.11.1" -B "$work/libssh" $toolchain $with -DCMAKE_C_FLAGS=-DS_IWRITE=S_IWUSR \
+    -DBUILD_SHARED_LIBS=ON -DWITH_GSSAPI=OFF -DWITH_ZLIB=OFF -DWITH_SERVER=OFF -DWITH_SFTP=OFF \
+    -DWITH_EXAMPLES=OFF -DWITH_PCAP=OFF -DWITH_NACL=OFF -DWITH_SYMBOL_VERSIONING=OFF \
+    -DWITH_EXEC=OFF -DUNIT_TESTING=OFF -DCLIENT_TESTING=OFF -DWITH_DEBUG_CALLTRACE=OFF >/dev/null
+cmake --build "$work/libssh" -j"$jobs" >/dev/null
+cmake --install "$work/libssh" >/dev/null
+echo "$crypto" > "$prefix/crypto"
+rm -rf "$work"

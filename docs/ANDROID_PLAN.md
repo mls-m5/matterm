@@ -1,6 +1,7 @@
 # An Android app: ssh and coming back after sleep (plan)
 
-Status: phase 1 built (android/README.md), not yet tried on a phone. Written 2026-12-24 at the owner's request ("start planning an Android app
+Status: phases 1 to 3 built (android/README.md); phase 1 tried on the owner's phone, phases 2 and 3
+on the desktop and in tests. Written 2026-12-24 at the owner's request ("start planning an Android app
 that supports ssh and reconnects when the phone has been asleep"). Facts marked *to verify* were not
 checked against the libraries' documentation or a phone.
 
@@ -97,6 +98,15 @@ the desktop too; the row of extra keys is `src/frontend/keybar.h`.
 
 ### Phase 2: ssh to the computer's daemon
 
+Built 2026-12-24, differently from the plan below: the app does not speak the daemon protocol over a
+forwarded socket; it runs `matmux --last` in an ssh PTY (src/mobile/sshlink.h), as the Termux script of
+way A does but inside the app. One terminal at a time on the phone (matmux switches), but it works with
+every matmux feature as it is, and a plain shell is the same code. Speaking the protocol (tabs and panes
+in the app, only the missed output after a reconnect) can come later on top of the same ssh session.
+libssh 0.11 on mbedTLS 3.6 (or OpenSSL 3.0: `--crypto openssl`); keys, host keys, the jump host and
+installing matmux as planned. A password login offers to authorize the phone's key.
+
+
 - An ssh library compiled with the NDK. Candidates (*to verify* each point):
   - **libssh** (LGPL-2.1, C): has Unix-socket forwarding (`ssh_channel_open_forward_unix`, the
     `direct-streamlocal` channel the desktop uses through OpenSSH) and reads ProxyJump from a config.
@@ -115,6 +125,12 @@ the desktop too; the row of extra keys is `src/frontend/keybar.h`.
   opens one, and tabs/panes work as on the desktop.
 
 ### Phase 3: coming back after sleep
+
+Built 2026-12-24: back in the foreground the app probes the connection (a new channel must be answered
+within 4 seconds; also every 30 seconds while quiet); a lost connection is connected again at once and
+then with a growing pause, and `matmux --last` takes the terminal over. Keys typed meanwhile are not
+sent. Android's connectivity callback is not used.
+
 
 - On returning to the foreground (`SDL_APP_DIDENTERFOREGROUND`) and on a network change
   (Android's connectivity callback, through JNI): probe the connection with a ping and a short

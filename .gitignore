@@ -15,4 +15,4 @@ bin/
 *.creator.user.*
 .tmp/
 build-web/
-build-android/
+build-android*/

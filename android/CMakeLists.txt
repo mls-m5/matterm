@@ -29,7 +29,17 @@ if(NOT TARGET SDL2_ttf::SDL2_ttf)
     add_library(SDL2_ttf::SDL2_ttf ALIAS SDL2_ttf)
 endif()
 
-# What runs on the phone for now: the pretend system (phase 1 of docs/ANDROID_PLAN.md).
+# libssh, built by tools/android/build-ssh.sh: libssh.so beside libmain.so in the APK.
+set(MATTERM_LIBSSH_PREFIX "" CACHE PATH "libssh for this ABI (tools/android/build-ssh.sh)")
+if(NOT EXISTS "${MATTERM_LIBSSH_PREFIX}/lib/libssh.so")
+    message(FATAL_ERROR "Set MATTERM_LIBSSH_PREFIX to a libssh build (tools/android/build-apk.sh does)")
+endif()
+add_library(ssh SHARED IMPORTED GLOBAL)
+set_target_properties(ssh PROPERTIES
+    IMPORTED_LOCATION "${MATTERM_LIBSSH_PREFIX}/lib/libssh.so"
+    INTERFACE_INCLUDE_DIRECTORIES "${MATTERM_LIBSSH_PREFIX}/include")
+
+# The app (app/mobile/main.cpp, with the pretend system inside): the demo's targets.
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(MATTERM_BUILD_APP OFF CACHE BOOL "" FORCE)
 set(MATTERM_BUILD_DEMO ON CACHE BOOL "" FORCE)

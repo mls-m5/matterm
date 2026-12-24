@@ -2,25 +2,36 @@
 # Builds matterm for Android into an APK (android/README.md), with the SDK's own tools and no
 # Gradle: CMake with the NDK for the native code, javac and d8 for SDL's Java activity, aapt2
 # for the manifest and the assets, then zipalign and apksigner.
-#   tools/android/build-apk.sh [--abi ABI]... [--build DIR] [--release]
-#   --abi ABI     arm64-v8a (the default; phones), x86_64 (an emulator); may be repeated
-#   --build DIR   the build folder (default: build-android)
-#   --release     an optimized build without debug info (default: RelWithDebInfo, stripped in the APK)
+#   tools/android/build-apk.sh [--abi ABI]... [--build DIR] [--release] [--crypto NAME]
+#                              [--bundle-from DIR | --no-bundle]
+#   --abi ABI          arm64-v8a (the default; phones), x86_64 (an emulator); may be repeated
+#   --build DIR        the build folder (default: build-android)
+#   --release          an optimized build without debug info (default: RelWithDebInfo, stripped)
+#   --crypto NAME      libssh's crypto: mbedtls (default, small) or openssl
+#   --bundle-from DIR  the static Linux x86_64 matmux and matterm-daemon the app installs on a
+#                      computer without them (default: build, this checkout's desktop build)
+#   --no-bundle        none: the app then only uses a matmux that is there already
 # Needs: ANDROID_HOME (or ~/Android/Sdk) with platforms;android-35, build-tools;35.0.0 and an
 # NDK (ANDROID_NDK_HOME, else the newest in $ANDROID_HOME/ndk); a JDK 17 (javac, keytool);
-# cmake; python3. Downloads the pinned SDL2 and SDL2_ttf source releases once.
+# cmake; python3; for --crypto openssl also perl and make. Downloads the pinned source releases
+# of SDL2, SDL2_ttf, libssh and the crypto library once.
 # Signs with ~/.android/debug.keystore (made when missing), so a newer APK installs over an older.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 build=$root/build-android
 abis=
 config=RelWithDebInfo
+crypto=mbedtls
+bundle_from=$root/build
 while [ $# -gt 0 ]; do
     case "$1" in
         --abi) abis="$abis ${2:?--abi needs an ABI}"; shift 2 ;;
         --build) build=${2:?--build needs a directory}; shift 2 ;;
         --release) config=Release; shift ;;
-        -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+        --crypto) crypto=${2:?--crypto needs mbedtls or openssl}; shift 2 ;;
+        --bundle-from) bundle_from=${2:?--bundle-from needs a directory}; shift 2 ;;
+        --no-bundle) bundle_from=; shift ;;
+        -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1 (try --help)" >&2; exit 2 ;;
     esac
 done
@@ -41,9 +52,9 @@ target_sdk=35
 # Pinned sources, checked against their SHA-256.
 deps=$build/_deps
 mkdir -p "$deps"
-fetch() { # name url sha256
+fetch() { # name url sha256 (the archive unpacks into a folder called name)
     if [ ! -d "$deps/$1" ]; then
-        archive=$deps/$1.tar.gz
+        archive=$deps/$(basename "$2")
         if [ ! -f "$archive" ] || ! echo "$3  $archive" | sha256sum -c --status; then
             echo "downloading $1"
             curl -sSLf -o "$archive.download" "$2"
@@ -53,7 +64,7 @@ fetch() { # name url sha256
         fi
         rm -rf "$deps/$1.unpack"
         mkdir "$deps/$1.unpack"
-        tar xzf "$archive" -C "$deps/$1.unpack"
+        tar xf "$archive" -C "$deps/$1.unpack"
         mv "$deps/$1.unpack/$1" "$deps/$1"
         rmdir "$deps/$1.unpack"
     fi
@@ -64,6 +75,17 @@ fetch SDL2-2.30.9 \
 fetch SDL2_ttf-2.22.0 \
     https://github.com/libsdl-org/SDL_ttf/releases/download/release-2.22.0/SDL2_ttf-2.22.0.tar.gz \
     d48cbd1ce475b9e178206bf3b72d56b66d84d44f64ac05803328396234d67723
+fetch libssh-0.11.1 https://www.libssh.org/files/0.11/libssh-0.11.1.tar.xz \
+    14b7dcc72e91e08151c58b981a7b570ab2663f630e7d2837645d5a9c612c1b79
+case "$crypto" in
+    mbedtls) fetch mbedtls-3.6.2 \
+        https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.2/mbedtls-3.6.2.tar.bz2 \
+        8b54fb9bcf4d5a7078028e0520acddefb7900b3e66fec7f7175bb5b7d85ccdca ;;
+    openssl) fetch openssl-3.0.15 \
+        https://github.com/openssl/openssl/releases/download/openssl-3.0.15/openssl-3.0.15.tar.gz \
+        23c666d0edf20f14249b3d8f0368acaee9ab585b09e1de82107c66e1f3ec9533 ;;
+    *) echo "--crypto: mbedtls or openssl, not $crypto" >&2; exit 2 ;;
+esac
 sdl=$deps/SDL2-2.30.9
 
 # Native code, per ABI.
@@ -73,18 +95,53 @@ mkdir -p "$stage/lib" "$stage/assets"
 strip=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip
 for abi in $abis; do
     out=$build/$abi
-    cmake -S "$root/android" -B "$out" -DCMAKE_BUILD_TYPE=$config \
+    ssh=$build/$abi-ssh-$crypto
+    "$root/tools/android/build-ssh.sh" "$ndk" "$abi" "$min_sdk" "$deps" "$ssh" "$crypto"
+    cmake -S "$root/android" -B "$out" -DCMAKE_BUILD_TYPE=$config -DMATTERM_LIBSSH_PREFIX="$ssh" \
         -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
         -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-$min_sdk \
         -DMATTERM_SDL2_SOURCE="$sdl" -DMATTERM_SDL2_TTF_SOURCE="$deps/SDL2_ttf-2.22.0" \
         -DMATTERM_FONT_CACHE_DIR="$deps/jetbrains-mono-2.304" >/dev/null
-    cmake --build "$out" --target SDL2 matterm-demo -j"$(nproc 2>/dev/null || echo 4)"
+    cmake --build "$out" --target SDL2 matterm-mobile -j"$(nproc 2>/dev/null || echo 4)"
     mkdir -p "$stage/lib/$abi"
     "$strip" -o "$stage/lib/$abi/libSDL2.so" "$out/SDL2/libSDL2.so"
+    "$strip" -o "$stage/lib/$abi/libssh.so" "$ssh/lib/libssh.so"
     "$strip" -o "$stage/lib/$abi/libmain.so" "$out/matterm/libmain.so"
     # The font, read through SDL_RWFromFile from the APK's assets (app/support/fontpath.cpp).
     cp -r "$out/matterm/assets/." "$stage/assets/"
 done
+
+# What the app installs on a computer without matmux (src/mobile/remotescript.h): the static
+# Linux x86_64 programs under versioned names, as tools/update-local.sh names them.
+if [ -n "$bundle_from" ]; then
+    if [ -f "$bundle_from/CMakeCache.txt" ]; then
+        # A build folder: the programs as of this checkout.
+        cmake --build "$bundle_from" --target matmux matterm-daemon -j"$(nproc 2>/dev/null || echo 4)" >/dev/null
+    fi
+    mkdir -p "$stage/assets/daemon"
+    : > "$stage/assets/daemon/manifest"
+    for program in matterm-daemon matmux; do
+        file=$bundle_from/$program
+        if [ ! -x "$file" ] || ldd "$file" >/dev/null 2>&1; then
+            echo "no static $file: the app cannot install matmux (build it, or --no-bundle)" >&2
+            exit 1
+        fi
+        suffix=$("$file" --version | sed -n 's/^[a-z-]* \([0-9]*\.[0-9]*\.[0-9]*\)+\([0-9a-f]\{8\}\).*$/\1-\2/p')
+        [ -n "$suffix" ] || { echo "$file --version: no version with a build hash" >&2; exit 1; }
+        cp "$file" "$stage/assets/daemon/$program"
+        echo "$program-$suffix $program $program" >> "$stage/assets/daemon/manifest"
+    done
+fi
+# The licenses of what the APK carries.
+mkdir -p "$stage/assets/licenses"
+cp "$sdl/LICENSE.txt" "$stage/assets/licenses/SDL2.txt"
+cp "$deps/SDL2_ttf-2.22.0/LICENSE.txt" "$stage/assets/licenses/SDL2_ttf.txt"
+cp "$deps/SDL2_ttf-2.22.0/external/freetype/docs/FTL.TXT" "$stage/assets/licenses/FreeType.txt"
+cp "$deps/libssh-0.11.1/COPYING" "$stage/assets/licenses/libssh.txt"
+case "$crypto" in
+    mbedtls) cp "$deps/mbedtls-3.6.2/LICENSE" "$stage/assets/licenses/mbedtls.txt" ;;
+    openssl) cp "$deps/openssl-3.0.15/LICENSE.txt" "$stage/assets/licenses/openssl.txt" ;;
+esac
 
 # SDL's activity and ours, as Java 8 class files for d8.
 mkdir -p "$stage/classes"
