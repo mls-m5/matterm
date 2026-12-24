@@ -743,6 +743,12 @@ private:
         for (const int fd : streams) {
             ssh_channel channel = ssh_channel_new(session_);
             if (!channel || ssh_channel_open_forward_unix(channel, daemonSocket_.c_str(), "127.0.0.1", 0) != SSH_OK) {
+                if (!streamProblemTold_) {
+                    // Usually sshd: AllowStreamLocalForwarding (or DisableForwarding) in sshd_config.
+                    streamProblemTold_ = true;
+                    s_->status("The computer's sshd would not open a channel to the daemon's socket " +
+                               daemonSocket_ + ": " + error());
+                }
                 if (channel) {
                     ssh_channel_free(channel);
                 }
@@ -966,6 +972,7 @@ private:
     ssh_key key_ = nullptr;
     std::string hostKeyProblem_;
     std::string daemonSocket_;
+    bool streamProblemTold_ = false;
     std::vector<Bridge> bridges_;
     std::vector<Listener> listeners_;
     std::thread jumpThread_;

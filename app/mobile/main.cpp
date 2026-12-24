@@ -375,8 +375,7 @@ private:
         return data_ + "/" + name;
     }
     bool tabs() const {
-        return (state_ == State::Ssh || state_ == State::Waiting) && computer_ < computers_.size() &&
-               computers_[computer_].mode == mobile::Computer::Mode::Tabs;
+        return (state_ == State::Ssh || state_ == State::Waiting) && tabsFor(computer_);
     }
 
     std::unique_ptr<ScriptedLink> program(std::unique_ptr<ScriptedLink::Program> program) {
@@ -440,6 +439,7 @@ private:
         else if (request.index < computers_.size()) {
             computer_ = request.index;
             attempts_ = 0;
+            modeOverride_.reset();
             next_ = [this] { connect(false); };
         }
     }
@@ -475,6 +475,9 @@ private:
         }
         mobile::SshSetup setup;
         setup.computer = computers_[computer_];
+        if (modeOverride_) {
+            setup.computer.mode = *modeOverride_;
+        }
         setup.identity = path("id_ed25519");
         setup.knownHosts = path("known_hosts");
         const std::string bundle = bundle_;
@@ -509,8 +512,9 @@ private:
         state_ = State::Ssh;
     }
 
+    // The way computer `index` is used now (the matmux fallback may stand in for tabs).
     bool tabsFor(std::size_t index) const {
-        return index < computers_.size() && computers_[index].mode == mobile::Computer::Mode::Tabs;
+        return index < computers_.size() && !modeOverride_ && computers_[index].mode == mobile::Computer::Mode::Tabs;
     }
 
     void sshClosed(const std::string &why) {
@@ -533,7 +537,19 @@ private:
             fd, mtd::ListSessions{}, [this, skip, show](std::optional<mtd::ControlReply> reply, const mtd::ControlWelcome &welcome) {
                 const auto *list = reply ? std::get_if<mtd::SessionList>(&*reply) : nullptr;
                 if (!list) {
-                    say("The daemon did not list its terminals.");
+                    const auto *refused = reply ? std::get_if<mtd::ControlError>(&*reply) : nullptr;
+                    say(!reply     ? "The daemon did not answer through ssh."
+                        : refused ? "The daemon refused to list its terminals: " + refused->reason
+                                  : "The daemon answered something else than its terminals.");
+                    if (!terminal_ && show) {
+                        // Without the protocol, matmux in a terminal still works (one at a time).
+                        say("Using matmux instead (no side menu of terminals) ...");
+                        next_ = [this] {
+                            modeOverride_ = mobile::Computer::Mode::Matmux;
+                            ssh_.reset();
+                            connect(true);
+                        };
+                    }
                     return;
                 }
                 std::vector<Entry> entries;
@@ -818,6 +834,7 @@ private:
     int attempts_ = 0;
     Uint64 retryAt_ = 0;
     bool wasConnected_ = false;
+    std::optional<mobile::Computer::Mode> modeOverride_; // Instead of the computer's own, this time.
     // Tabs: the terminal shown, the questions out to the daemon, its terminals.
     std::unique_ptr<mobile::DaemonTerminal> terminal_;
     std::string currentId_;
