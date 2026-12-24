@@ -104,7 +104,51 @@ struct FramePlan {
     std::vector<DividerBox> dividers;
     std::vector<LayerPlan> layers; // bottom first; drawn after the panes
     PaneId focus = 0;
+    // While a tab is dragged (w == 0: nothing): the pane it would take the
+    // place of, and the bar in the strip where it would be put. Draw them with
+    // dragMarkRects().
+    PixelRect dropPane;
+    PixelRect dropInsert;
+    int markThickness = 3; // pixels of each ring of the pane's frame
 };
+
+// One rectangle of the tab drag marks: filled with the palette's foreground if
+// `light`, else with its background.
+struct MarkRect {
+    PixelRect rect;
+    bool light = false;
+};
+
+// The tab drag marks of a plan as rectangles, in drawing order, to be drawn
+// over the panes. The pane gets a thick frame of a light ring around a dark one
+// and the strip a light bar with dark sides: they show on any content by
+// brightness alone, without telling colours apart.
+inline std::vector<MarkRect> dragMarkRects(const FramePlan &plan) {
+    std::vector<MarkRect> out;
+    const int t = std::max(1, plan.markThickness);
+    auto ring = [&out, t](PixelRect r, int inset, bool light) {
+        const PixelRect in{
+            r.x + inset, r.y + inset, r.w - 2 * inset, r.h - 2 * inset};
+        if (in.w <= 2 * t || in.h <= 2 * t)
+            return;
+        out.push_back({{in.x, in.y, in.w, t}, light});
+        out.push_back({{in.x, in.y + in.h - t, in.w, t}, light});
+        out.push_back({{in.x, in.y + t, t, in.h - 2 * t}, light});
+        out.push_back({{in.x + in.w - t, in.y + t, t, in.h - 2 * t}, light});
+    };
+    if (plan.dropPane.w > 0 && plan.dropPane.h > 0) {
+        ring(plan.dropPane, 0, true);
+        ring(plan.dropPane, t, false);
+    }
+    const PixelRect &bar = plan.dropInsert;
+    if (bar.w > 0 && bar.h > 0) {
+        const int side = std::max(1, t / 3);
+        out.push_back({{bar.x - side, bar.y, side, bar.h}, false});
+        out.push_back({{bar.x + bar.w, bar.y, side, bar.h}, false});
+        out.push_back({bar, true});
+    }
+    return out;
+}
 
 // Mouse input in drawable pixels.
 struct MouseInput {
@@ -244,6 +288,12 @@ public:
             p.columns = std::max(p.columns, 1);
             p.rows = std::max(p.rows, 1);
             out.panes.push_back(p);
+        }
+        out.markThickness = std::max(3, metrics_.cellWidth / 3);
+        if (drag_ == Drag::Tab) {
+            const TabDrop drop = tabDrop(out);
+            out.dropPane = drop.paneRect;
+            out.dropInsert = drop.bar;
         }
         if (withLayers) {
             for (const auto &layer : layers_) {
@@ -399,6 +449,13 @@ public:
             if (in.type == MouseInput::Type::Up) endDrag();
             return r;
         }
+        if (drag_ == Drag::TabPress || drag_ == Drag::Tab) {
+            if (in.type != MouseInput::Type::Down)
+                return tabDragMouse(in);
+            // A press while a tab is held (its release was lost): forget it.
+            r.changed = drag_ == Drag::Tab;
+            endDrag();
+        }
 
         // The strip.
         const int stripReach = in.touch ? config_.touchSlop : 0;
@@ -418,7 +475,14 @@ public:
             }
             switch (hit.kind) {
             case StripHit::Kind::Tab:
-                finish(workspace_.select(tab), r);
+                // Selected on release, unless the press becomes a drag: a tab
+                // dropped on a pane must leave the shown tab as it is.
+                if (const auto *t = workspace_.tab(tab)) {
+                    drag_ = Drag::TabPress;
+                    dragTab_ = t->id;
+                    pressX_ = pointerX_ = in.x;
+                    pressY_ = pointerY_ = in.y;
+                }
                 break;
             case StripHit::Kind::Close:
                 closeTabGuarded(tab, r);
@@ -600,6 +664,17 @@ public:
 
     // True while a divider or scrollbar drag owns the mouse.
     bool dragging() const { return drag_ == Drag::Divider || drag_ == Drag::Scrollbar; }
+    // True while a tab is dragged (moved past the slop of a click).
+    bool draggingTab() const {
+        return drag_ == Drag::Tab;
+    }
+    // Forget a drag whose release will not come (the window lost the focus).
+    // True if the plan changed (the marks of a tab drag go away).
+    bool cancelDrag() {
+        const bool shown = drag_ == Drag::Tab;
+        endDrag();
+        return shown;
+    }
 
     // Closing with a program running (docs/TABS_PLAN.md section 9). The probe says what a pane
     // runs when its foreground process is not a shell (nullopt: nothing to ask about). Without
@@ -664,7 +739,121 @@ public:
     }
 
 private:
-    enum class Drag { None, Divider, Scrollbar, Selecting };
+    // TabPress: a tab is held but has not moved far yet (a release selects it);
+    // Tab: it is dragged (a release moves it in the strip or drops it on a
+    // pane).
+    enum class Drag { None, Divider, Scrollbar, Selecting, TabPress, Tab };
+
+    // Where a dragged tab would go if released now: a new place in the strip
+    // (`to`, the index for Workspace::moveTab, with the bar that marks it) or a
+    // pane of the shown tab whose place it would take
+    // (Workspace::mergeTabIntoPane). Nothing for a place that changes nothing
+    // (its own place, its own panes) or a pane it cannot fit.
+    struct TabDrop {
+        int to = -1;
+        PixelRect bar;
+        PaneId pane = 0;
+        PixelRect paneRect;
+    };
+    TabDrop tabDrop(const FramePlan &p) const {
+        TabDrop d;
+        const int from = workspace_.indexOfTab(dragTab_);
+        if (from < 0)
+            return d;
+        const int cw = metrics_.cellWidth;
+        if (p.stripRect.h > 0 && pointerY_ < p.stripRect.y + p.stripRect.h) {
+            // In (or above) the strip: before the first shown tab whose middle
+            // is right of the pointer, else after the last shown tab.
+            struct Span {
+                int tab, begin, end;
+            };
+            std::vector<Span> spans;
+            for (const auto &reg : p.strip.regions) {
+                const auto kind = reg.hit.kind;
+                if (kind != StripHit::Kind::Tab &&
+                    kind != StripHit::Kind::Close)
+                    continue;
+                if (!spans.empty() && spans.back().tab == reg.hit.tab)
+                    spans.back().end = reg.end;
+                else
+                    spans.push_back({reg.hit.tab, reg.begin, reg.end});
+            }
+            if (spans.empty())
+                return d;
+            int slot = spans.back().tab + 1;
+            int markColumn = spans.back().end; // the cell after the last tab
+            for (const auto &s : spans) {
+                if (pointerX_ * 2 < (s.begin + s.end) * cw) {
+                    slot = s.tab;
+                    markColumn =
+                        s.begin > 0 ? s.begin - 1 : -1; // the gap before it
+                    break;
+                }
+            }
+            const int to = slot > from ? slot - 1 : slot;
+            if (to == from)
+                return d;
+            d.to = to;
+            const int width = std::max(3, cw / 3);
+            const int centre =
+                markColumn < 0 ? width / 2 : markColumn * cw + cw / 2;
+            d.bar = {std::max(0, centre - width / 2),
+                     p.stripRect.y,
+                     width,
+                     p.stripRect.h};
+            return d;
+        }
+        if (static_cast<std::size_t>(from) == workspace_.activeIndex())
+            return d;
+        for (const auto &pane : p.panes) {
+            if (!inside(pane.rect, pointerX_, pointerY_))
+                continue;
+            if (workspace_.canMergeTabIntoPane(static_cast<std::size_t>(from),
+                                               pane.id)) {
+                d.pane = pane.id;
+                d.paneRect = pane.rect;
+            }
+            break;
+        }
+        return d;
+    }
+    // Motion and release while a tab is held (see Drag::TabPress).
+    MouseResult tabDragMouse(const MouseInput &in) {
+        MouseResult r;
+        r.consumed = true;
+        pointerX_ = in.x;
+        pointerY_ = in.y;
+        const int slop = std::max(4, metrics_.cellWidth / 2);
+        if (drag_ == Drag::TabPress &&
+            std::max(std::abs(in.x - pressX_), std::abs(in.y - pressY_)) >=
+                slop) {
+            drag_ = Drag::Tab;
+        }
+        if (in.type == MouseInput::Type::Move) {
+            r.changed = drag_ == Drag::Tab; // the marks follow the pointer
+            return r;
+        }
+        if (in.button != MouseInput::Button::Left &&
+            in.button != MouseInput::Button::None)
+            return r;
+        const int from = workspace_.indexOfTab(dragTab_);
+        if (from >= 0 && drag_ == Drag::TabPress) {
+            finish(workspace_.select(static_cast<std::size_t>(from)), r);
+        }
+        else if (from >= 0) {
+            const TabDrop drop = tabDrop(plan(false));
+            const auto index = static_cast<std::size_t>(from);
+            if (drop.to >= 0)
+                finish(workspace_.moveTab(index,
+                                          static_cast<std::size_t>(drop.to)),
+                       r);
+            else if (drop.pane != 0)
+                finish(workspace_.mergeTabIntoPane(index, drop.pane), r);
+            r.changed = true; // the marks go away
+        }
+        endDrag();
+        return r;
+    }
 
     // Looks at every pane's output counter; true when the pulse of the strip changed since the last
     // look (a tab began or stopped working, or the phase turned while one works).
@@ -983,6 +1172,7 @@ private:
         drag_ = Drag::None;
         dragPane_ = 0;
         dragSplit_ = 0;
+        dragTab_ = 0;
     }
 
     static const PanePlan *findPane(const FramePlan &p, PaneId id) {
@@ -1076,6 +1266,9 @@ private:
     SplitDirection dragAxis_ = SplitDirection::SideBySide;
     PaneId dragPane_ = 0;
     PixelRect dragTrack_;
+    TabId dragTab_ = 0; // the tab held in the strip (by id: indexes move)
+    int pressX_ = 0, pressY_ = 0; // where it was pressed
+    int pointerX_ = 0, pointerY_ = 0;
     int stripFirst_ = 0;
     bool windowMaximized_ = false;
     bool alignBottom_ = false;

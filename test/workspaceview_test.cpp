@@ -393,7 +393,12 @@ TEST_CASE("The strip: click selects, close closes, plus opens, wheel switches") 
         if (reg.hit.kind == StripHit::Kind::Close && reg.hit.tab == 2) closeCol = reg.begin;
     }
     EXPECT(firstTabCol >= 0 && newCol >= 0 && closeCol >= 0);
+    // A tab is selected when the button is released (the press may become a
+    // drag).
     MouseResult m = r.view.mouse(r.at(firstTabCol * 8 + 2, 5));
+    EXPECT(m.consumed && !m.changed && !m.pane);
+    EXPECT_EQ(r.space.activeIndex(), std::size_t(2));
+    m = r.view.mouse(r.at(firstTabCol * 8 + 3, 6, MouseInput::Type::Up));
     EXPECT(m.consumed && m.changed && !m.pane);
     EXPECT_EQ(r.space.activeIndex(), std::size_t(0));
     // The wheel over the strip: down goes to the next tab, up to the previous.
@@ -421,6 +426,212 @@ TEST_CASE("The strip: click selects, close closes, plus opens, wheel switches") 
     m = r.view.mouse(r.at(1199, 5));
     EXPECT(m.consumed);
     EXPECT_EQ(r.space.tabCount(), std::size_t(3));
+}
+
+TEST_CASE("Dragging a tab along the strip moves it there; a short wiggle is "
+          "still a click") {
+    Rig r;
+    r.view.key({'t', true, true, false}, 0);
+    r.view.key({'t', true, true, false}, 0); // t1 t2 t3, t3 shown
+    const TabId shown = r.space.activeTab()->id;
+    const PaneId focus = r.space.focusedPaneId();
+    auto names = [&r] {
+        std::string s;
+        for (const auto &i :
+             r.space.tabInfos([](const Pane &p) { return p.view().title(); }))
+            s += i.title + " ";
+        return s;
+    };
+    EXPECT_EQ(names(), std::string("t1 t2 t3 "));
+    auto middle = [&r](int tab) { // pixel x of the middle of a tab's title
+        int begin = -1, end = -1;
+        for (const auto &reg : r.view.plan().strip.regions) {
+            if (reg.hit.tab != tab)
+                continue;
+            if (begin < 0)
+                begin = reg.begin;
+            end = reg.end;
+        }
+        return (begin + end) * 8 / 2;
+    };
+    // A wiggle of two pixels selects, as a click does.
+    r.view.mouse(r.at(middle(0), 5));
+    r.view.mouse(r.at(
+        middle(0) + 2, 6, MouseInput::Type::Move, MouseInput::Button::None));
+    EXPECT(!r.view.draggingTab());
+    r.view.mouse(r.at(middle(0) + 2, 6, MouseInput::Type::Up));
+    EXPECT_EQ(r.space.activeIndex(), std::size_t(0));
+    r.view.mouse(r.at(middle(2), 5));
+    r.view.mouse(r.at(middle(2), 5, MouseInput::Type::Up)); // t3 shown again
+    EXPECT_EQ(r.space.activeTab()->id, shown);
+
+    // Drag t1 past the middle of t3: the bar shows after t3, nothing moves yet.
+    MouseResult m = r.view.mouse(r.at(middle(0), 5));
+    EXPECT(m.consumed && !m.changed);
+    m = r.view.mouse(r.at(
+        middle(2) + 8, 8, MouseInput::Type::Move, MouseInput::Button::None));
+    EXPECT(m.consumed && m.changed && !m.pane);
+    EXPECT(r.view.draggingTab());
+    FramePlan p = r.view.plan();
+    EXPECT(p.dropInsert.w >= 3 && p.dropInsert.h == p.stripRect.h);
+    EXPECT(p.dropInsert.x > middle(2));
+    EXPECT_EQ(p.dropPane.w, 0);
+    EXPECT_EQ(names(), std::string("t1 t2 t3 "));
+    // The bar marks only places that change something: not next to the tab
+    // itself.
+    r.view.mouse(r.at(middle(0) - 4, 8, MouseInput::Type::Move));
+    EXPECT_EQ(r.view.plan().dropInsert.w, 0);
+    r.view.mouse(r.at(middle(1) + 8, 8, MouseInput::Type::Move));
+    EXPECT(r.view.plan().dropInsert.w > 0);
+    m = r.view.mouse(r.at(middle(2) + 8, 8, MouseInput::Type::Move));
+    m = r.view.mouse(r.at(middle(2) + 8, 8, MouseInput::Type::Up));
+    EXPECT(m.consumed && m.changed);
+    EXPECT(!r.view.draggingTab());
+    EXPECT_EQ(names(), std::string("t2 t3 t1 "));
+    // The tab that was shown is still shown, with the same focus; the marks are
+    // gone.
+    EXPECT_EQ(r.space.activeTab()->id, shown);
+    EXPECT_EQ(r.space.activeIndex(), std::size_t(1));
+    EXPECT_EQ(r.space.focusedPaneId(), focus);
+    p = r.view.plan();
+    EXPECT(p.dropInsert.w == 0 && p.dropPane.w == 0);
+    // And back to the front: before the first tab.
+    r.view.mouse(r.at(middle(2), 5));
+    r.view.mouse(r.at(2, 5, MouseInput::Type::Move));
+    EXPECT(r.view.plan().dropInsert.w > 0);
+    r.view.mouse(r.at(2, 5, MouseInput::Type::Up));
+    EXPECT_EQ(names(), std::string("t1 t2 t3 "));
+    EXPECT_EQ(r.space.activeTab()->id, shown);
+    // A drag released where it started changes nothing.
+    r.view.mouse(r.at(middle(1), 5));
+    r.view.mouse(r.at(middle(1), 200, MouseInput::Type::Move));
+    r.view.mouse(r.at(middle(1), 5, MouseInput::Type::Move));
+    r.view.mouse(r.at(middle(1), 5, MouseInput::Type::Up));
+    EXPECT_EQ(names(), std::string("t1 t2 t3 "));
+    EXPECT_EQ(r.space.activeTab()->id, shown);
+    // The strip's buttons still work: "+" opens a tab, "x" closes one.
+    int newCol = -1, closeCol = -1;
+    for (const auto &reg : r.view.plan().strip.regions) {
+        if (reg.hit.kind == StripHit::Kind::NewTab)
+            newCol = reg.begin;
+        if (reg.hit.kind == StripHit::Kind::Close && reg.hit.tab == 0)
+            closeCol = reg.begin;
+    }
+    EXPECT(r.view.mouse(r.at(newCol * 8 + 4, 5)).changed);
+    r.view.mouse(r.at(newCol * 8 + 4, 5, MouseInput::Type::Up));
+    EXPECT_EQ(r.space.tabCount(), std::size_t(4));
+    EXPECT(r.view.mouse(r.at(closeCol * 8 + 4, 5)).changed);
+    EXPECT_EQ(r.space.tabCount(), std::size_t(3));
+}
+
+TEST_CASE("A tab dropped on a pane takes its place; the terminal there gets "
+          "the tab's place in the strip") {
+    Rig r;
+    r.split();                               // tab 0: t1 | t2
+    r.view.key({'t', true, true, false}, 0); // tab 1: t3
+    r.view.key({'o', true, true, false}, 0); // t3 over t4
+    r.view.key({'t', true, true, false}, 0); // tab 2: t5
+    r.view.mouse(r.at(4, 5));
+    r.view.mouse(r.at(4, 5, MouseInput::Type::Up)); // tab 0 shown
+    EXPECT_EQ(r.space.activeIndex(), std::size_t(0));
+    r.view.sync(0);
+    r.view.takeFocusChange();
+    FramePlan p = r.view.plan();
+    const PanePlan left = p.panes[0];
+    const PaneId t2 = p.panes[1].id;
+    const PaneId t1 = left.id;
+    const auto &tab1 = r.space.tab(1)->tree;
+    const PaneId t3 = tab1.ids()[0], t4 = tab1.ids()[1];
+    Pane *t4Pane = r.space.pane(t4);
+    auto tabColumn = [&r](int tab) {
+        for (const auto &reg : r.view.plan().strip.regions) {
+            if (reg.hit.kind == StripHit::Kind::Tab && reg.hit.tab == tab)
+                return reg.begin;
+        }
+        return -1;
+    };
+    // Drag tab 1 down onto the left pane: that pane is framed, light outside,
+    // dark inside.
+    const int x = tabColumn(1) * 8 + 12;
+    r.view.mouse(r.at(x, 5));
+    MouseResult m = r.view.mouse(
+        r.at(left.rect.x + 100, left.rect.y + 100, MouseInput::Type::Move));
+    EXPECT(m.consumed && m.changed && !m.pane);
+    p = r.view.plan();
+    EXPECT(p.dropPane == left.rect);
+    EXPECT_EQ(p.dropInsert.w, 0);
+    const auto marks = dragMarkRects(p);
+    EXPECT_EQ(marks.size(), std::size_t(8));
+    EXPECT(marks.front().light && !marks.back().light);
+    EXPECT_EQ(marks.front().rect.x, left.rect.x);
+    EXPECT_EQ(marks.front().rect.w, left.rect.w);
+    EXPECT(p.markThickness >= 3);
+    EXPECT_EQ(marks.back().rect.x,
+              left.rect.x + left.rect.w -
+                  2 * p.markThickness); // inner right edge
+    // Over the right pane the frame moves there; nothing has changed yet.
+    r.view.mouse(r.at(
+        p.panes[1].rect.x + 50, left.rect.y + 100, MouseInput::Type::Move));
+    EXPECT(r.view.plan().dropPane == p.panes[1].rect);
+    r.view.mouse(
+        r.at(left.rect.x + 100, left.rect.y + 100, MouseInput::Type::Move));
+    EXPECT_EQ(r.space.tab(0)->tree.size(), std::size_t(2));
+    // Released: tab 0 holds t3 over t4 where t1 was, t1 has the second tab of
+    // its own.
+    m = r.view.mouse(
+        r.at(left.rect.x + 100, left.rect.y + 100, MouseInput::Type::Up));
+    EXPECT(m.consumed && m.changed && !m.pane);
+    EXPECT_EQ(r.space.tabCount(), std::size_t(3));
+    EXPECT_EQ(r.space.activeIndex(), std::size_t(0));
+    EXPECT(r.space.tab(0)->tree.ids() == (std::vector<PaneId>{t3, t4, t2}));
+    EXPECT(r.space.tab(1)->tree.ids() == (std::vector<PaneId>{t1}));
+    EXPECT_EQ(r.space.focusedPaneId(), t4); // the dragged tab's focus
+    EXPECT(r.space.pane(t4) == t4Pane);     // the same terminal, moved
+    p = r.view.plan();
+    EXPECT(p.dropPane.w == 0 && p.dropInsert.w == 0);
+    EXPECT_EQ(p.panes.size(), std::size_t(3));
+    // The moved terminals get their new sizes and the focus change is reported.
+    EXPECT(r.view.sync(1));
+    for (const auto &pp : p.panes) {
+        EXPECT_EQ(r.space.pane(pp.id)->view().model().columns(),
+                  std::size_t(pp.columns));
+        EXPECT_EQ(r.space.pane(pp.id)->view().model().rows(),
+                  std::size_t(pp.rows));
+    }
+    EXPECT_EQ(r.view.takeFocusChange().gained, t4);
+    EXPECT_EQ(r.space.pane(t4)->view().title(), std::string("t4"));
+
+    // The shown tab dragged onto its own pane changes nothing and shows no
+    // frame.
+    r.view.mouse(r.at(tabColumn(0) * 8 + 12, 5));
+    r.view.mouse(r.at(p.panes[2].rect.x + 40, 300, MouseInput::Type::Move));
+    EXPECT(r.view.draggingTab());
+    EXPECT_EQ(r.view.plan().dropPane.w, 0);
+    r.view.mouse(r.at(p.panes[2].rect.x + 40, 300, MouseInput::Type::Up));
+    EXPECT_EQ(r.space.tab(0)->tree.size(), std::size_t(3));
+    EXPECT_EQ(r.space.tabCount(), std::size_t(3));
+}
+
+TEST_CASE("A tab drag whose release never comes is forgotten by the next press "
+          "or cancelDrag") {
+    Rig r;
+    r.view.key({'t', true, true, false}, 0);
+    r.view.mouse(r.at(4, 5));
+    r.view.mouse(r.at(4, 300, MouseInput::Type::Move));
+    EXPECT(r.view.draggingTab());
+    EXPECT(r.view.cancelDrag());
+    EXPECT(!r.view.draggingTab());
+    EXPECT(!r.view.cancelDrag());
+    EXPECT_EQ(r.view.plan().dropPane.w, 0);
+    r.view.mouse(r.at(4, 5));
+    r.view.mouse(r.at(4, 300, MouseInput::Type::Move));
+    // A press in a pane: the drag is gone and the press goes to the pane.
+    const MouseResult m = r.view.mouse(r.at(300, 300));
+    EXPECT(!r.view.draggingTab());
+    EXPECT(m.pane.has_value());
+    r.view.mouse(r.at(300, 300, MouseInput::Type::Up));
+    EXPECT_EQ(r.space.tabCount(), std::size_t(2));
+    EXPECT_EQ(r.space.activeIndex(), std::size_t(1));
 }
 
 TEST_CASE("Dragging a divider resizes, Shift snaps, the programs follow, sizes are throttled") {

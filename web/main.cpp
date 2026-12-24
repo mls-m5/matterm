@@ -2083,6 +2083,8 @@ void frame(void *data) {
     signature.add(drawableWidth);
     signature.add(drawableHeight);
     signature.add(plan.focus);
+    addRect(signature, plan.dropPane);
+    addRect(signature, plan.dropInsert);
     if (app.lastSignature && *app.lastSignature == signature.value()) {
         return;
     }
@@ -2140,6 +2142,13 @@ void frame(void *data) {
     }
     for (auto &b : badges) {
         app.backend->render(b.frame, PaneArea{box(b.rect), {}});
+    }
+    // A tab being dragged: the frame of the pane it would replace, or the bar
+    // where it would go in the strip.
+    for (const auto &mark : dragMarkRects(plan)) {
+        app.backend->drawRect(box(mark.rect),
+                              mark.light ? app.chromePalette.foreground
+                                         : app.chromePalette.background);
     }
     for (std::size_t i = 0; i < layerFrames.size(); ++i) {
         app.backend->render(layerFrames[i],

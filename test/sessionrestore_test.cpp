@@ -101,6 +101,42 @@ TEST_CASE("Capture then restore rebuilds tabs, splits, ratios, titles, focus and
     EXPECT_EQ(shapeA, shapeB);
 }
 
+TEST_CASE("A saved session has the tabs in the order they were dragged to, and "
+          "dropped layouts in place") {
+    Rig a;
+    for (const char *dir : {"/a", "/b", "/c"}) {
+        a.next = dir;
+        a.space.apply(Command::NewTab);
+    }
+    a.next = "/c2";
+    a.space.apply(Command::SplitStacked); // tab 2: /c over /c2
+    a.space.setUserTitle(1, "b");
+    EXPECT(a.space.moveTab(1, 0) == Outcome::Done); // b, a, c
+    const auto describe = [](PaneId, const Pane &p) { return at(p.cwd); };
+    auto snap = captureSession(a.space, "s", 1, describe);
+    EXPECT(snap.has_value());
+    EXPECT_EQ(snap->tabs.size(), std::size_t(3));
+    EXPECT_EQ(snap->tabs[0].title, std::string("b"));
+    EXPECT_EQ(snap->tabs[0].root->pane.cwd, std::string("/b"));
+    EXPECT_EQ(snap->tabs[1].root->pane.cwd, std::string("/a"));
+    EXPECT_EQ(snap->active, std::size_t(2)); // still the tab that was shown
+    // Tab 2 dropped on the pane of tab 1 ("/a"): tab 1 holds its layout, "/a"
+    // has tab 2.
+    const PaneId paneA = a.space.tab(1)->tree.ids().front();
+    EXPECT(a.space.mergeTabIntoPane(2, paneA) == Outcome::Done);
+    snap = captureSession(a.space, "s", 1, describe);
+    EXPECT(snap.has_value());
+    EXPECT_EQ(snap->tabs.size(), std::size_t(3));
+    EXPECT_EQ(snap->active, std::size_t(1));
+    const SavedNode &merged = *snap->tabs[1].root;
+    EXPECT(!merged.leaf && merged.direction == SplitDirection::Stacked);
+    EXPECT_EQ(merged.first->pane.cwd, std::string("/c"));
+    EXPECT_EQ(merged.second->pane.cwd, std::string("/c2"));
+    EXPECT_EQ(snap->tabs[1].focus,
+              std::size_t(1)); // the lower pane had the focus
+    EXPECT_EQ(snap->tabs[2].root->pane.cwd, std::string("/a"));
+}
+
 TEST_CASE("Restoring into a workspace that has tabs adds the saved ones after them") {
     Rig a;
     a.space.apply(Command::NewTab);
