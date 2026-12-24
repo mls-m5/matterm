@@ -50,8 +50,11 @@ Or copy the APK to the phone and open it there (Android asks to allow installing
 ## Not done yet
 
 - Tried only on the desktop (`--touch`) and as a built, signed APK; not yet on a phone or an emulator.
-  Things a phone may show differently: whether the window shrinks above the keyboard
-  (`adjustResize`), the font size (12 density-independent pixels), and coming back from the background.
+  Things a phone may show differently: the font size (12 density-independent pixels) and coming back
+  from the background.
+- The keyboard and the system bars: from Android 15 an app draws under them and `adjustResize` no
+  longer shrinks the window, so `MattermActivity` pads SDL's layout by what they cover (window insets);
+  the terminal and the extra keys then stay above the keyboard.
 - The Back button: with the keyboard shown it hides the keyboard; without, it closes the app (SDL's
   default).
 - No icon of its own.
