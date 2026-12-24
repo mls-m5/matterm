@@ -1,0 +1,125 @@
+# A release, from a tag vX.Y.Z (tools/release.sh sets the version first):
+#   1. matmux and matterm-daemon for Linux x86_64, static, with SHA256SUMS (what the phone app
+#      downloads onto a computer when it carries none, src/mobile/remotescript.h);
+#   2. the Android app, with the same two programs inside, signed with the release key;
+#   3. a GitHub release with all of them;
+#   4. the APK added to matterm's own F-Droid repository (branch fdroid-repo, published by
+#      pages.yml under https://<owner>.github.io/matterm/fdroid/repo).
+#
+# One-time setup in the repository (android/RELEASING.md):
+#   Secrets: MATTERM_KEYSTORE_BASE64 (the keystore, base64), MATTERM_KEYSTORE_PASSWORD.
+#   Variables: MATTERM_KEY_ALIAS (default matterm).
+#   Pages: Source "GitHub Actions" (as for the demo).
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write # The release and the branch fdroid-repo.
+  actions: write  # Running pages.yml afterwards.
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    env:
+      NDK_VERSION: 28.2.13676358
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # The build hash and the tags.
+          submodules: recursive
+
+      - name: The tag is the version
+        run: |
+          version=$(tr -d ' \n' < VERSION)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "v$version" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} but VERSION says $version (tools/release.sh)"; exit 1
+          fi
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ libsodium-dev python3
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Android SDK packages
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-35" "build-tools;35.0.0" "ndk;${NDK_VERSION}" >/dev/null
+
+      - name: The release key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.MATTERM_KEYSTORE_BASE64 }}
+        run: |
+          test -n "$KEYSTORE_BASE64" || { echo "::error::secret MATTERM_KEYSTORE_BASE64 is not set"; exit 1; }
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+
+      - name: Build the APK (and the Linux programs inside it)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
+          MATTERM_KEYSTORE_PASSWORD: ${{ secrets.MATTERM_KEYSTORE_PASSWORD }}
+          MATTERM_KEY_ALIAS: ${{ vars.MATTERM_KEY_ALIAS || 'matterm' }}
+        run: tools/android/build-apk.sh --release --keystore "$RUNNER_TEMP/release.keystore"
+
+      - name: Collect the release files
+        run: |
+          mkdir dist
+          cp build-android/matterm.apk "dist/matterm-${VERSION}.apk"
+          for p in matmux matterm-daemon; do
+            cp "build-android/linux-x86_64/$p" "dist/$p-linux-x86_64"
+            strip "dist/$p-linux-x86_64"
+          done
+          (cd dist && sha256sum matmux-linux-x86_64 matterm-daemon-linux-x86_64 "matterm-${VERSION}.apk" > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: The GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: matterm ${{ env.VERSION }}
+          files: dist/*
+          generate_release_notes: true
+
+      - name: Add it to matterm's F-Droid repository
+        env:
+          MATTERM_KEYSTORE_PASSWORD: ${{ secrets.MATTERM_KEYSTORE_PASSWORD }}
+          MATTERM_KEY_ALIAS: ${{ vars.MATTERM_KEY_ALIAS || 'matterm' }}
+          PAGES_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+        run: |
+          python3 -m pip install --user --quiet fdroidserver
+          export PATH="$HOME/.local/bin:$ANDROID_HOME/build-tools/35.0.0:$PATH"
+          git config user.name "matterm release"
+          git config user.email "actions@users.noreply.github.com"
+          mkdir -p "$RUNNER_TEMP/fdroid" && cd "$RUNNER_TEMP/fdroid"
+          if git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/fdroid-repo >/dev/null; then
+            git clone --depth 1 --branch fdroid-repo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" site
+          else
+            git init -q -b fdroid-repo site
+          fi
+          cd site
+          mkdir -p repo metadata
+          cp "$GITHUB_WORKSPACE/dist/matterm-${VERSION}.apk" repo/
+          cp -r "$GITHUB_WORKSPACE/fastlane/metadata/android/." metadata/io.github.mls_m5.matterm/ 2>/dev/null || true
+          python3 "$GITHUB_WORKSPACE/tools/android/fdroid-config.py" "$RUNNER_TEMP/release.keystore" "$PAGES_URL" > config.yml
+          chmod 600 config.yml
+          fdroid update --create-metadata --pretty
+          rm -f config.yml # It names the keystore's password through the environment only; not kept.
+          git add -A repo metadata
+          git commit -qm "matterm ${VERSION}"
+          git push "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}" HEAD:fdroid-repo
+
+      - name: Publish the site with the new repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY"

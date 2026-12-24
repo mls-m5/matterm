@@ -48,6 +48,7 @@ void usage(std::ostream &out, const char *program) {
            "  --bundle DIR        The matmux and matterm-daemon it can install: DIR/manifest\n"
            "                      lists \"name link file\" per line (the APK has its own).\n"
            "  --touch             The phone's interface (always on on Android).\n"
+           "  --size WxH          The window's size in pixels (default: 960x640).\n"
            "  --font-size PIXELS  Font size, 1..128 (default: 18; on a phone 12, in\n"
            "                      density-independent pixels).\n"
            "  --smoke-test        Hidden-window self-test, then exit; with --type TEXT,\n"
@@ -1157,6 +1158,14 @@ int main(int argc, char **argv) {
         }
         else if (arg == "--touch") {
             config.touchUi = true;
+        }
+        else if (arg == "--size" && i + 1 < argc) {
+            // WIDTHxHEIGHT: the window's size (pictures of the app as a phone shows it).
+            if (std::sscanf(argv[++i], "%dx%d", &config.width, &config.height) != 2 || config.width < 100 ||
+                config.height < 100) {
+                std::cerr << "--size requires WIDTHxHEIGHT\n";
+                return 1;
+            }
         }
         else if (arg == "--smoke-test") {
             config.hidden = true;

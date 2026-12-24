@@ -2,7 +2,9 @@
 # publishes it to GitHub Pages. One-time setup in the repository:
 #   Settings -> Pages -> Build and deployment -> Source: "GitHub Actions".
 # The site is static: demo.html becomes index.html, the rest is index.js/.wasm/.data,
-# login.js and style.css (see web/CMakeLists.txt). No server, no secrets.
+# login.js and style.css (see web/CMakeLists.txt). No server, no secrets. The F-Droid repository
+# the release workflow keeps on the branch fdroid-repo is published beside it, under fdroid/
+# (.github/workflows/release.yml runs this workflow after a release).
 name: Publish demo to GitHub Pages
 
 on:
@@ -25,10 +27,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Same pinned, unmodified JetBrains Mono v2.304 as cmake/BundledFont.cmake.
-  FONT_REVISION: cd5227bd1f61dff3bbd6c814ceaf7ffd95e947d9
-  FONT_SHA256: a0bf60ef0f83c5ed4d7a75d45838548b1f6873372dfac88f71804491898d138f
-  OFL_SHA256: 30f0c136e3c88e422d0791acd97238870f9054a9729bc34cf2ff0d4ed8cac4ad
   # The Emscripten SDK release to build with; "latest" is what the README uses.
   EMSDK_VERSION: latest
 
@@ -37,15 +35,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Fetch the pinned font
-        run: |
-          mkdir -p font
-          base="https://raw.githubusercontent.com/JetBrains/JetBrainsMono/${FONT_REVISION}"
-          curl -fsSL "$base/fonts/ttf/JetBrainsMono-Regular.ttf" -o font/JetBrainsMono-Regular.ttf
-          curl -fsSL "$base/OFL.txt" -o font/OFL.txt
-          echo "${FONT_SHA256}  font/JetBrainsMono-Regular.ttf" | sha256sum -c -
-          echo "${OFL_SHA256}  font/OFL.txt" | sha256sum -c -
 
       - name: Install the Emscripten SDK
         run: |
@@ -64,8 +53,8 @@ jobs:
           if [ -z "$MATTERM_CHAT_URL" ]; then
             echo "::warning::MATTERM_CHAT_URL is not set: the demo is built without a chat server"
           fi
+          # The font is the repository's (assets/fonts, the web build's default).
           emcmake cmake -S web -B build-web -DCMAKE_BUILD_TYPE=Release \
-            -DMATTERM_FONT="$PWD/font/JetBrainsMono-Regular.ttf" \
             -DMATTERM_CHAT_URL="$MATTERM_CHAT_URL"
           cmake --build build-web -j"$(nproc)"
 
@@ -75,9 +64,21 @@ jobs:
           cp -r build-web/site/. pages/
           # The static page, selected by its marker, is the front page.
           cp pages/demo.html pages/index.html
-          cp font/OFL.txt pages/OFL.txt
+          cp assets/fonts/OFL.txt pages/OFL.txt
           touch pages/.nojekyll
           ls -l pages
+
+      - name: Add the F-Droid repository (when a release made one)
+        run: |
+          if git ls-remote --exit-code origin refs/heads/fdroid-repo >/dev/null; then
+            git fetch --depth 1 origin fdroid-repo
+            mkdir -p pages/fdroid
+            git --work-tree=pages/fdroid checkout FETCH_HEAD -- repo
+            git reset -q
+            ls -l pages/fdroid/repo | head
+          else
+            echo "no branch fdroid-repo yet: no F-Droid repository on the site"
+          fi
 
       - name: Check the site has what the page loads
         run: |

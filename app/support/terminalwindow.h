@@ -20,6 +20,7 @@ struct TerminalWindowConfig {
     bool touchUi = false;
     bool smoothCursor = true;
     bool hidden = false; // A smoke test: no window shown.
+    int width = 960, height = 640; // The window's first size (a phone's is the screen's).
 };
 
 // What the host can do with the window's terminal.

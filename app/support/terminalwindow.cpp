@@ -59,8 +59,8 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         SDL_CreateWindow(config.title.c_str(),
                          SDL_WINDOWPOS_CENTERED,
                          SDL_WINDOWPOS_CENTERED,
-                         960,
-                         640,
+                         config.width,
+                         config.height,
                          SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
                              (config.hidden ? SDL_WINDOW_HIDDEN : 0)),
         SDL_DestroyWindow);
