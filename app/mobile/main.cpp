@@ -441,6 +441,7 @@ private:
             attempts_ = 0;
             modeOverride_.reset();
             messages_.clear();
+            messagesBegan_ = SDL_GetTicks64();
             next_ = [this] { connect(false); };
         }
     }
@@ -736,6 +737,15 @@ private:
             break;
         case Action::Messages:
             break; // The menu shows them itself.
+        case Action::CopyMessages: {
+            std::string all;
+            for (const auto &m : messages_) {
+                all += m + "\n";
+            }
+            all += "-- details --\n" + mobile::recentTrace();
+            SDL_SetClipboardText(all.c_str());
+            break;
+        }
         }
     }
 
@@ -790,7 +800,8 @@ private:
     // Messages.
     void say(const std::string &text) {
         screen_->print("\x1b[2m" + text + "\x1b[0m\r\n");
-        messages_.push_back(text);
+        // With the time since the connection began, for working out what waited on what.
+        messages_.push_back(std::to_string(SDL_GetTicks64() - messagesBegan_) + " ms  " + text);
         if (messages_.size() > 100) {
             messages_.erase(messages_.begin());
         }
@@ -847,6 +858,7 @@ private:
     bool wasConnected_ = false;
     std::optional<mobile::Computer::Mode> modeOverride_; // Instead of the computer's own, this time.
     std::vector<std::string> messages_; // The status lines of the latest connection.
+    Uint64 messagesBegan_ = 0;
     // Tabs: the terminal shown, the questions out to the daemon, its terminals.
     std::unique_ptr<mobile::DaemonTerminal> terminal_;
     std::string currentId_;

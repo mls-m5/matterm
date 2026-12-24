@@ -18,6 +18,7 @@
 #include <android/log.h>
 #endif
 #include <cstdio>
+#include <cstring>
 #include <unistd.h>
 
 #include <chrono>
@@ -61,9 +62,19 @@ std::string keyLine(ssh_key key, const std::string &comment, std::string &error)
 namespace {
 // A line for Android's log (adb logcat -s matterm), or standard error with MATTERM_SSH_DEBUG set:
 // the steps of a connection with their time, never answers or passwords.
+std::mutex traceMutex;
+std::deque<std::string> traceLines; // The latest, for the side menu's Messages.
+
 void trace(const std::string &text) {
     static const auto begin = Clock::now();
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - begin).count();
+    {
+        std::lock_guard<std::mutex> lock(traceMutex);
+        traceLines.push_back(std::to_string(ms) + " ms  " + text);
+        if (traceLines.size() > 200) {
+            traceLines.pop_front();
+        }
+    }
 #ifdef __ANDROID__
     __android_log_print(ANDROID_LOG_INFO, "matterm", "%lld ms: %s", static_cast<long long>(ms), text.c_str());
 #else
@@ -88,6 +99,15 @@ bool libsshReady(std::string &error) {
     return true;
 }
 } // namespace
+
+std::string recentTrace() {
+    std::lock_guard<std::mutex> lock(traceMutex);
+    std::string out;
+    for (const auto &line : traceLines) {
+        out += line + "\n";
+    }
+    return out;
+}
 
 std::string ensureIdentity(const std::string &identity, const std::string &comment, std::string &error) {
     if (!libsshReady(error)) {
@@ -386,18 +406,37 @@ private:
         }
         ssh_options_set(session_, SSH_OPTIONS_FD, &pair[0]);
         // From here the jump session belongs to its thread alone.
-        jumpThread_ = std::thread([jump, channel, fd = pair[1], stop = jumpStop_] {
+        jumpThread_ = std::thread([jump, channel, fd = pair[1], stop = jumpStop_, shared = s_] {
             std::vector<Bridge> bridges;
             ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
             bridges.push_back({fd, channel});
-            while (!bridges.empty() && !*stop && ssh_is_connected(jump)) {
-                if (!pump(bridges)) {
+            std::string why;
+            std::uint64_t sent = 0, received = 0;
+            while (!*stop) {
+                if (!ssh_is_connected(jump)) {
+                    why = "the jump host's connection ended (" + std::string(ssh_get_error(jump)) + ")";
+                    break;
+                }
+                const bool moved = pump(bridges, &why, &sent, &received);
+                if (bridges.empty()) {
+                    if (why.empty()) {
+                        why = "both ends finished";
+                    }
+                    break;
+                }
+                if (!moved) {
                     pollfd waits[2] = {{ssh_get_fd(jump), POLLIN, 0},
                                        {fd, short(POLLIN | (bridges[0].toFd.empty() ? 0 : POLLOUT)), 0}};
                     ::poll(waits, 2, 15);
                 }
             }
-            trace(std::string("jump channel ended") + (*stop ? "" : !ssh_is_connected(jump) ? ": the jump host's connection ended" : ""));
+            const std::string end = "The tunnel through the jump host ended: " + (*stop ? std::string("closed") : why) +
+                                    " (" + std::to_string(sent) + " bytes in, " + std::to_string(received) +
+                                    " out).";
+            trace(end);
+            if (!*stop) {
+                shared->status(end);
+            }
             for (auto &b : bridges) { // Not finished: the computer's connection goes too.
                 ::close(b.fd);
                 ssh_channel_close(b.channel);
@@ -756,6 +795,8 @@ private:
         ssh_channel channel;
         std::string toFd; // From the channel, not yet written.
         bool fdDone = false, channelDone = false;
+        std::uint64_t sent = 0, received = 0; // To the channel, from it.
+        std::string why;                      // Why it broke, when it did.
     };
     struct Listener {
         int fd;
@@ -852,7 +893,9 @@ private:
     bool pumpBridges() {
         return pump(bridges_);
     }
-    static bool pump(std::vector<Bridge> &bridges_) {
+    // `why`, `sent`, `received`: what happened to the bridges that went (the jump host's tunnel).
+    static bool pump(std::vector<Bridge> &bridges_, std::string *why = nullptr, std::uint64_t *sent = nullptr,
+                     std::uint64_t *received = nullptr) {
         bool any = false;
         char buffer[16384];
         for (std::size_t i = 0; i < bridges_.size();) {
@@ -864,8 +907,11 @@ private:
                 const ssize_t n = ::read(b.fd, buffer, std::min<std::size_t>(sizeof buffer, window));
                 if (n > 0) {
                     any = true;
-                    if (ssh_channel_write(b.channel, buffer, std::uint32_t(n)) != int(n)) {
+                    const int written = ssh_channel_write(b.channel, buffer, std::uint32_t(n));
+                    b.sent += std::uint64_t(std::max(written, 0));
+                    if (written != int(n)) {
                         broken = true;
+                        b.why = "writing to the channel failed (" + std::to_string(written) + ")";
                     }
                 }
                 else if (n == 0) {
@@ -874,6 +920,7 @@ private:
                 }
                 else if (errno != EAGAIN && errno != EWOULDBLOCK) {
                     broken = true;
+                    b.why = std::string("reading this side failed: ") + std::strerror(errno);
                 }
             }
             // Channel -> socket.
@@ -882,9 +929,11 @@ private:
                 if (n > 0) {
                     any = true;
                     b.toFd.assign(buffer, std::size_t(n));
+                    b.received += std::uint64_t(n);
                 }
                 else if (n == SSH_ERROR) {
                     broken = true;
+                    b.why = "reading the channel failed";
                 }
                 else if (ssh_channel_is_eof(b.channel) || ssh_channel_is_closed(b.channel)) {
                     b.channelDone = true;
@@ -898,9 +947,19 @@ private:
                 }
                 else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
                     broken = true;
+                    b.why = std::string("writing this side failed: ") + std::strerror(errno);
                 }
             }
             if (broken || (b.fdDone && b.channelDone && b.toFd.empty())) {
+                if (why) {
+                    *why = !b.why.empty() ? b.why
+                           : b.fdDone && b.channelDone ? "both ends finished"
+                                                       : "";
+                }
+                if (sent) {
+                    *sent += b.sent;
+                    *received += b.received;
+                }
                 ::close(b.fd);
                 ssh_channel_close(b.channel);
                 ssh_channel_free(b.channel);

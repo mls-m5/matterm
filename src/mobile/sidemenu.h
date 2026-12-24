@@ -15,7 +15,8 @@ namespace mobile {
 
 class SideMenu {
 public:
-    enum class Action { Switch, New, Paste, Rename, End, Messages, Disconnect, Close };
+    // CopyMessages: a tap on the messages (they go to the clipboard, the menu shows again).
+    enum class Action { Switch, New, Paste, Rename, End, Messages, CopyMessages, Disconnect, Close };
     struct Choice {
         Action action = Action::Close;
         std::string id;   // Switch: the terminal.
@@ -62,8 +63,8 @@ public:
     // A tap on a row of the drawing (-1: beside the menu, which closes it).
     std::optional<Choice> tap(int row) {
         if (reading_) {
-            reading_ = false; // Any tap: back to the menu.
-            return std::nullopt;
+            reading_ = false; // Any tap: copied, back to the menu.
+            return Choice{Action::CopyMessages};
         }
         if (row < 0) {
             return Choice{Action::Close};
@@ -144,7 +145,7 @@ public:
             }
             const int room = std::max(1, rows - 2);
             const std::size_t first = lines.size() > std::size_t(room) ? lines.size() - std::size_t(room) : 0;
-            out += "\x1b[1;1H\x1b[1m" + fit(" Messages (tap: back)", columns) + "\x1b[0m";
+            out += "\x1b[1;1H\x1b[1m" + fit(" Messages (tap: copy them, back)", columns) + "\x1b[0m";
             int row = 3;
             for (std::size_t i = first; i < lines.size(); ++i, ++row) {
                 out += "\x1b[" + std::to_string(row) + ";1H" + fit(lines[i], columns);

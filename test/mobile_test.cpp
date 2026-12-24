@@ -360,7 +360,8 @@ TEST_CASE("While connecting the menu can stop it and show what the connection sa
     EXPECT(!menu.tap(SideMenu::top + 1)); // Messages: shown in the menu.
     text = menu.drawing(40, 10);
     EXPECT(text.find("did not answer through ssh") != std::string::npos);
-    EXPECT(!menu.tap(5)); // Back.
+    const auto copy = menu.tap(5); // Copied, back.
+    EXPECT(copy && copy->action == SideMenu::Action::CopyMessages);
     const auto stop = menu.tap(SideMenu::top + 2);
     EXPECT(stop && stop->action == SideMenu::Action::Disconnect);
 }

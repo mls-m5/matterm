@@ -86,6 +86,10 @@ private:
 // `identity` when there is none. Empty, with `error` set, when that fails.
 std::string ensureIdentity(const std::string &identity, const std::string &comment, std::string &error);
 
+// The latest steps of the connections and libssh's warnings, one per line with its time (what
+// Android's log gets too), for copying out of the app.
+std::string recentTrace();
+
 // The public key line of the private key in `file` (OpenSSH or PEM, no passphrase); empty, with
 // `error` set, when it is not one.
 std::string publicKeyOf(const std::string &file, const std::string &comment, std::string &error);
