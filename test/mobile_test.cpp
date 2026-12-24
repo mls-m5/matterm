@@ -274,6 +274,18 @@ TEST_CASE("k shows this phone's key and copies it; d asks for the demo") {
     EXPECT(request && request->kind == Launcher::Request::Kind::Demo);
 }
 
+TEST_CASE("p opens a shell on the phone, when the app offers one") {
+    Launcher with({}, "KEY", {}, true);
+    EXPECT(with.start().output.find("a shell on this phone") != std::string::npos);
+    type(with, "p\r");
+    const auto request = with.takeRequest();
+    EXPECT(request && request->kind == Launcher::Request::Kind::LocalShell);
+    Launcher without({}, "KEY");
+    EXPECT(without.start().output.find("a shell on this phone") == std::string::npos);
+    type(without, "p\r");
+    EXPECT(!without.takeRequest());
+}
+
 TEST_CASE("i takes a pasted private key, not shown, up to its END line") {
     Launcher launcher({}, "KEY");
     launcher.start();

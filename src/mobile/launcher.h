@@ -22,15 +22,19 @@ public:
     struct Request {
         // CopyKey: this phone's public key to the clipboard. ImportKey: `text` is a private key
         // pasted in (the app checks it and keeps it instead of its own).
-        enum class Kind { Connect, Demo, Save, CopyKey, ImportKey };
+        // LocalShell: a shell on this phone itself.
+        enum class Kind { Connect, Demo, Save, CopyKey, ImportKey, LocalShell };
         Kind kind = Kind::Connect;
         std::size_t index = 0; // Connect: which computer.
         std::string text;
     };
 
     // `publicKey`: this phone's key, shown by `k` to put into authorized_keys by hand.
-    Launcher(std::vector<Computer> computers, std::string publicKey, std::string notice = {})
-        : computers_(std::move(computers)), publicKey_(std::move(publicKey)), notice_(std::move(notice)) {}
+    // `localShell`: offer `p`, a shell on this phone.
+    Launcher(std::vector<Computer> computers, std::string publicKey, std::string notice = {},
+             bool localShell = false)
+        : computers_(std::move(computers)), publicKey_(std::move(publicKey)), notice_(std::move(notice)),
+          localShell_(localShell) {}
 
     const std::vector<Computer> &computers() const {
         return computers_;
@@ -120,7 +124,8 @@ private:
                    (c.forwards.empty() ? "" : ", " + formatForwards(c.forwards)) + "\x1b[0m\r\n";
         }
         out += "\r\n  \x1b[1mn\x1b[0m new computer   \x1b[1me\x1b[0m edit   \x1b[1mx\x1b[0m delete\r\n"
-               "  \x1b[1mk\x1b[0m this phone's key   \x1b[1mi\x1b[0m import a key   \x1b[1md\x1b[0m demo\r\n\r\n";
+               "  \x1b[1mk\x1b[0m this phone's key   \x1b[1mi\x1b[0m import a key   \x1b[1md\x1b[0m demo\r\n" +
+               std::string(localShell_ ? "  \x1b[1mp\x1b[0m a shell on this phone\r\n" : "") + "\r\n";
         if (!notice_.empty()) {
             out += notice_ + "\r\n\r\n";
         }
@@ -229,6 +234,10 @@ private:
         }
         if (text == "d") {
             request_ = Request{Request::Kind::Demo};
+            return "\r\n";
+        }
+        if (text == "p" && localShell_) {
+            request_ = Request{Request::Kind::LocalShell};
             return "\r\n";
         }
         if (text == "k") {
@@ -399,6 +408,7 @@ private:
     Computer draft_;
     Field field_ = Host;
     std::string importText_;
+    bool localShell_ = false;
 };
 
 } // namespace mobile

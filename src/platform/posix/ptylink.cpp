@@ -11,8 +11,10 @@ PtyLink::PtyLink(const std::vector<std::string> &arguments,
                  int columns,
                  int rows,
                  const std::string &term,
-                 PtyProcess::ColorCapability color)
-    : process_(arguments, columns, rows, term, color) {}
+                 PtyProcess::ColorCapability color,
+                 const std::string &workingDirectory,
+                 const std::vector<std::string> &extraEnvironment)
+    : process_(arguments, columns, rows, term, color, std::nullopt, workingDirectory, extraEnvironment) {}
 
 void PtyLink::setEvents(Events events) {
     events_ = std::move(events);

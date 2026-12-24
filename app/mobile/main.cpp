@@ -7,6 +7,9 @@
 #include "daemonsession.h"
 #include "fontpath.h"
 #include "launcher.h"
+#ifdef MATTERM_MOBILE_LOCAL_SHELL
+#include "ptylink.h"
+#endif
 #include "scriptedlink.h"
 #include "scriptedprogram.h"
 #include "sidemenu.h"
@@ -124,6 +127,12 @@ public:
             return tabs() ? static_cast<TerminalLink *>(terminal_.get()) : ssh_.get();
         case State::Waiting:
             return nullptr;
+        case State::Local:
+#ifdef MATTERM_MOBILE_LOCAL_SHELL
+            return local_.get();
+#else
+            return nullptr;
+#endif
         }
         return nullptr;
     }
@@ -139,6 +148,11 @@ public:
         else if (state_ == State::Demo) {
             demo_->tick();
         }
+#ifdef MATTERM_MOBILE_LOCAL_SHELL
+        else if (state_ == State::Local) {
+            local_->pump();
+        }
+#endif
         else if (state_ == State::Ssh) {
             wasConnected_ = wasConnected_ || ssh_->connected();
             ssh_->poll();
@@ -180,7 +194,7 @@ public:
     }
 
     void exited(int code) override {
-        if (state_ == State::Demo) {
+        if (state_ == State::Demo || state_ == State::Local) {
             next_ = [this] { showMenu(""); };
         }
         else if (state_ == State::Ssh && tabs()) {
@@ -203,6 +217,10 @@ public:
     }
 
     void closed(std::string_view reason) override {
+        if (state_ == State::Local) {
+            next_ = [this] { showMenu(""); };
+            return;
+        }
         if (state_ != State::Ssh) {
             return;
         }
@@ -379,7 +397,7 @@ public:
     }
 
 private:
-    enum class State { Menu, Demo, Ssh, Waiting };
+    enum class State { Menu, Demo, Ssh, Waiting, Local };
 
     std::string path(const char *name) const {
         return data_ + "/" + name;
@@ -406,12 +424,20 @@ private:
         calls_.clear();
         ssh_.reset();
         demo_.reset();
+#ifdef MATTERM_MOBILE_LOCAL_SHELL
+        local_.reset();
+#endif
         asking_.reset();
         currentId_.clear();
         resumeOffset_ = 0;
         terminals_.clear();
         screen_->reset();
-        auto launcher = std::make_unique<mobile::Launcher>(computers_, publicKey_, notice);
+#ifdef MATTERM_MOBILE_LOCAL_SHELL
+        const bool localShell = true;
+#else
+        const bool localShell = false;
+#endif
+        auto launcher = std::make_unique<mobile::Launcher>(computers_, publicKey_, notice, localShell);
         launcher_ = launcher.get();
         menu_ = program(std::move(launcher));
         state_ = State::Menu;
@@ -425,6 +451,9 @@ private:
             if (!writeFile(path("computers"), mobile::formatComputers(computers_))) {
                 next_ = [this] { showMenu("Could not save the list in " + data_ + "."); };
             }
+        }
+        else if (request.kind == Kind::LocalShell) {
+            next_ = [this] { openLocalShell(); };
         }
         else if (request.kind == Kind::CopyKey) {
             SDL_SetClipboardText(publicKey_.c_str());
@@ -454,6 +483,31 @@ private:
             messagesBegan_ = SDL_GetTicks64();
             next_ = [this] { connect(false); };
         }
+    }
+
+    // A shell on this phone (or this computer, on the desktop): Android's /system/bin/sh, in the
+    // app's own folder (its home), with the phone's own tools (toybox).
+    void openLocalShell() {
+#ifdef MATTERM_MOBILE_LOCAL_SHELL
+        menu_.reset();
+        launcher_ = nullptr;
+        screen_->reset();
+#ifdef __ANDROID__
+        const std::string shell = "/system/bin/sh";
+#else
+        const char *own = std::getenv("SHELL");
+        const std::string shell = own && *own ? own : "/bin/sh";
+#endif
+        try {
+            local_ = std::make_unique<PtyLink>(std::vector<std::string>{shell}, screen_->columns(), screen_->rows(),
+                                               "xterm-256color", PtyProcess::ColorCapability::TrueColor, data_,
+                                               std::vector<std::string>{"HOME=" + data_});
+            state_ = State::Local;
+        }
+        catch (const std::exception &error) {
+            showMenu(std::string("No shell here: ") + error.what());
+        }
+#endif
     }
 
     // A pasted private key instead of the app's own, after it proved readable.
@@ -687,7 +741,7 @@ private:
     void updateMenu() {
         mobile::SideMenu::Content c;
         c.connected = state_ == State::Ssh && ssh_ && ssh_->connected();
-        c.active = state_ == State::Ssh || state_ == State::Waiting;
+        c.active = state_ == State::Ssh || state_ == State::Waiting || state_ == State::Local;
         c.messages = messages_;
         c.tabs = tabs();
         c.title = state_ == State::Menu ? "matterm" : computer_ < computers_.size() ? computers_[computer_].name : "matterm";
@@ -876,6 +930,9 @@ private:
     std::string publicKey_;
     State state_ = State::Menu;
     std::unique_ptr<ScriptedLink> menu_, demo_;
+#ifdef MATTERM_MOBILE_LOCAL_SHELL
+    std::unique_ptr<PtyLink> local_;
+#endif
     mobile::Launcher *launcher_ = nullptr;
     std::unique_ptr<mobile::SshLink> ssh_;
     std::size_t computer_ = 0;

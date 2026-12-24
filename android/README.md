@@ -28,6 +28,10 @@ It starts with the list of computers, typed like a shell:
   Ed25519 key the first time, in its own private storage.
 - `i` takes a private key pasted in (OpenSSH format, no passphrase) instead of the app's own: paste it
   with the side menu's Paste. It is not shown.
+- `p` opens a shell on the phone itself: Android's `/system/bin/sh` in the app's own folder, with the
+  phone's own tools (toybox: `ls`, `ps`, `top`, `ping` ...), as the app sees the phone (its sandbox).
+  `exit` goes back to the list. For a full Linux environment on the phone, Termux with its sshd
+  (`pkg install openssh`, then `sshd`) can be added as a computer: `127.0.0.1`, port `8022`.
 - `d` runs the pretend system (the demo).
 
 Connecting the first time:

@@ -278,7 +278,9 @@ struct PtyProcess::Impl {
             // In particular, never leak listener/client sockets or credentials
             // into the shell. Preserve only stdio and the CLOEXEC error pipe.
             bool rangesClosed = false;
-#ifdef SYS_close_range
+#if defined(SYS_close_range) && !defined(__ANDROID__)
+            // (Android's seccomp filter for apps may kill a process for a system call it does
+            // not know; the loop below does the same.)
             const auto lower =
                 errorWrite.value <= 3
                     ? 0

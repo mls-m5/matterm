@@ -19,7 +19,10 @@ public:
             int rows,
             const std::string &term = "xterm-256color",
             PtyProcess::ColorCapability color =
-                PtyProcess::ColorCapability::Unspecified);
+                PtyProcess::ColorCapability::Unspecified,
+            // As PtyProcess: where the child starts, and "NAME=value" for its environment.
+            const std::string &workingDirectory = {},
+            const std::vector<std::string> &extraEnvironment = {});
 
     void setEvents(Events events) override;
     // Queues bytes for the child (at most 1 MiB pending). False when the queue
