@@ -1,0 +1,21 @@
+matterm logs in to your computers over ssh, inside the app, and shows the terminals of matterm's daemon there. The terminals live on the computer: the programs in them keep running while the phone sleeps, and when it wakes the app connects again by itself and comes back to the same terminal, getting only the output it missed.
+
+<b>On the phone</b>
+<ul>
+<li>A side menu (≡, or a swipe from the left edge) with the computer's terminals, most recently used first, and new ones, renaming and ending them.</li>
+<li>A palette (Cmd): type a few letters of what to do.</li>
+<li>Two rows of extra keys: Esc, Ctrl, Alt, Tab, the arrows, PgUp, PgDn, Home, End and | ~ / - _ $ `.</li>
+<li>Scroll with a finger (and throw it), pinch to zoom, long press to select with handles, then Copy, Line, Word or All.</li>
+<li>A shell on the phone itself, and a pretend Unix to play in (the demo).</li>
+</ul>
+
+<b>Connecting</b>
+<ul>
+<li>An Ed25519 key of the phone's own; a password the first time, after which the app offers to authorize its key.</li>
+<li>Host keys checked against the app's own known hosts, asked about the first time.</li>
+<li>A jump host (ProxyJump), and ports forwarded both ways (as ssh's -L and -R).</li>
+<li>Host names with letters beyond ASCII (Punycode).</li>
+<li>On a Linux x86_64 computer without matterm, the app installs matmux and matterm-daemon itself (it carries them), or has the computer download its release.</li>
+</ul>
+
+matterm is free software (GPL-3.0) with a desktop terminal and a browser client as well: https://github.com/mls-m5/matterm

@@ -1,0 +1,35 @@
+Categories:
+  - Development
+  - System
+License: GPL-3.0-only
+AuthorName: Mattias Lasersköld
+WebSite: https://github.com/mls-m5/matterm
+SourceCode: https://github.com/mls-m5/matterm
+IssueTracker: https://github.com/mls-m5/matterm/issues
+Changelog: https://github.com/mls-m5/matterm/releases
+
+AutoName: matterm
+
+RepoType: git
+Repo: https://github.com/mls-m5/matterm.git
+
+Builds:
+  - versionName: 0.1.0
+    versionCode: 100
+    commit: v0.1.0
+    submodules: true
+    sudo:
+      - apt-get update
+      - apt-get install -y cmake g++ libsodium-dev python3
+    output: build-android/matterm-unsigned.apk
+    prebuild: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+    scandelete:
+      - lib/android/SDL/android-project/gradle
+    build: ANDROID_HOME=$$SDK$$ ANDROID_NDK_HOME=$$NDK$$ tools/android/build-apk.sh
+        --release --unsigned
+    ndk: r28c
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 0.1.0
+CurrentVersionCode: 100
