@@ -139,8 +139,19 @@ phases below. B only if `matterm-server` gets exposed anyway for other reasons.
    matterm-daemon terminals? Only daemon terminals keeps it small and gives the reconnect for free.
 4. Keys typed while reconnecting: queue or refuse (phase 3).
 
+### Decided (owner, 2026-12-24)
+
+- ssh library: try **libssh** first.
+- The app installs the daemon itself when the computer has none, as `--daemon-install` does from the
+  desktop: the APK carries a static `matterm-daemon` and `matmux` for **Linux x86_64** (what the owner
+  needs now; other architectures later) and copies them over the ssh connection.
+- Daemon terminals are the main way. A plain ssh shell (no daemon) is cheap to add later as a fallback:
+  an ssh PTY channel feeding a terminal view, but without the reconnect (the shell ends with the
+  connection).
+
 ## 5. What cannot be tested here
 
-No Android SDK, NDK, emulator or phone is available in the development sandbox. Each phase therefore
+The NDK (r28c) is now in the development sandbox; Java, the SDK platform and an emulator are not yet,
+and there is no phone. Each phase therefore
 ends with the owner trying it on the phone; the protocol and state machines get unit tests on the
 desktop as usual.
