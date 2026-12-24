@@ -105,8 +105,10 @@ the control messages) runs unchanged on the GUI thread (src/mobile/daemonsession
 (src/mobile/sidemenu.h; the owner chose it over a strip of tabs or a bottom sheet) lists the
 terminals; after a lost connection only the missed output comes. Two other ways remain per computer:
 `matmux --last` in an ssh PTY, and a plain shell. Ports are forwarded both ways (L and R) per computer.
-libssh 0.11 on mbedTLS 3.6 (or OpenSSL 3.0: `--crypto openssl`); keys, host keys, the jump host and
-installing matmux as planned. A password login offers to authorize the phone's key.
+libssh 0.11 on mbedTLS 3.6 with threads (without them libssh's start fails and the first random number
+crashes) or OpenSSL 3.0 (`--crypto openssl`); keys, host keys and installing matmux as planned. The
+jump host is a session of the app's own with a direct-tcpip channel (libssh's ProxyJump thread did not
+pass the answers back), so it logs in like the computer, password included. A password login offers to authorize the phone's key.
 
 
 - An ssh library compiled with the NDK. Candidates (*to verify* each point):

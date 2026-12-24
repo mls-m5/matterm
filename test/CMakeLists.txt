@@ -448,7 +448,7 @@ if(BUILD_TESTING)
     find_program(MATTERM_SSH_KEYGEN ssh-keygen)
     if(TARGET matterm-mobile-core AND TARGET matmux AND TARGET matterm-daemon AND MATTERM_SSHD AND MATTERM_SSH_KEYGEN)
         add_executable(mobile_ssh_e2e mobile_ssh_e2e.cpp)
-        target_link_libraries(mobile_ssh_e2e PRIVATE matterm-mobile-core)
+        target_link_libraries(mobile_ssh_e2e PRIVATE matterm-mobile-core ssh)
         add_test(NAME mobile_ssh_e2e
             COMMAND mobile_ssh_e2e ${CMAKE_CURRENT_BINARY_DIR}/mobile_ssh_e2e.work $<TARGET_FILE:matmux>
                     $<TARGET_FILE:matterm-daemon>)

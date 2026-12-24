@@ -7,6 +7,7 @@
 //      connection with `matmux --last` comes back to the same terminal, its output still there;
 //   5. tabs: the daemon there over its protocol through ssh: listed, attached, typed into;
 //   6. ports forwarded both ways reach an echo server;
+//   8. through a jump host (the same sshd);
 //   7. the computer stops answering without closing anything (sshd stopped, as when a phone's
 //      network went away in its sleep): probe() finds out within seconds.
 // The sessions get a HOME and XDG_RUNTIME_DIR inside the work folder, so nothing touches the
@@ -17,6 +18,7 @@
 #include "unixchannel.h"
 
 #include <arpa/inet.h>
+#include <libssh/libssh.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 
@@ -402,6 +404,18 @@ int main(int argc, char **argv) {
         s.link.close();
         ::shutdown(server, SHUT_RDWR);
         ::close(server);
+    }
+    {
+        // The jump host is the same sshd: the app's key and known_hosts serve both.
+        auto jumping = setup;
+        jumping.computer.mode = mobile::Computer::Mode::Shell;
+        jumping.computer.jump = jumping.computer.user + "@127.0.0.1:" + std::to_string(sshd.port);
+        Session s(jumping, yes);
+        check(s.until([&] { return s.link.connected() || s.closed; }, 30s) && s.link.connected(),
+              "8. through a jump host: connected" + (s.closed ? " (closed: " + *s.closed + ")" : std::string()));
+        s.link.sendInput("echo jumped-$((2*21))\r");
+        check(s.sees("jumped-42"), "8. through a jump host: a command runs");
+        s.link.close();
     }
     {
         Session s(setup, yes);

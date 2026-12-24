@@ -7,7 +7,9 @@
 #   SOURCES  where the pinned source releases are unpacked (build-apk.sh fetches them)
 set -eu
 ndk=$1 abi=$2 min_sdk=$3 sources=$4 prefix=$5 crypto=$6
-[ -f "$prefix/lib/libssh.so" ] && [ "$(cat "$prefix/crypto" 2>/dev/null)" = "$crypto" ] && exit 0
+# What a finished build is: the crypto and this script's recipe version (2: mbedTLS with threads).
+done_mark="$crypto 2"
+[ -f "$prefix/lib/libssh.so" ] && [ "$(cat "$prefix/crypto" 2>/dev/null)" = "$done_mark" ] && exit 0
 rm -rf "$prefix"
 mkdir -p "$prefix"
 work=$prefix.build
@@ -20,8 +22,16 @@ toolchain="-DCMAKE_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake -DAND
 
 case "$crypto" in
 mbedtls)
+    # libssh needs mbedTLS with threads (its init fails without, and nothing is seeded: the first
+    # random number then crashes). In the configuration header, so that libssh sees it too.
+    mkdir -p "$work"
+    cp -r "$sources/mbedtls-3.6.2" "$work/mbedtls-source"
+    for option in MBEDTLS_THREADING_C MBEDTLS_THREADING_PTHREAD; do
+        python3 -I "$work/mbedtls-source/scripts/config.py" \
+            -f "$work/mbedtls-source/include/mbedtls/mbedtls_config.h" set "$option"
+    done
     # shellcheck disable=SC2086
-    cmake -S "$sources/mbedtls-3.6.2" -B "$work/mbedtls" $toolchain \
+    cmake -S "$work/mbedtls-source" -B "$work/mbedtls" $toolchain \
         -DENABLE_PROGRAMS=OFF -DENABLE_TESTING=OFF -DUSE_SHARED_MBEDTLS_LIBRARY=OFF \
         -DUSE_STATIC_MBEDTLS_LIBRARY=ON -DMBEDTLS_FATAL_WARNINGS=OFF >/dev/null
     cmake --build "$work/mbedtls" -j"$jobs" >/dev/null
@@ -63,5 +73,5 @@ cmake -S "$sources/libssh-0.11.1" -B "$work/libssh" $toolchain $with -DCMAKE_C_F
     -DWITH_EXEC=OFF -DUNIT_TESTING=OFF -DCLIENT_TESTING=OFF -DWITH_DEBUG_CALLTRACE=OFF >/dev/null
 cmake --build "$work/libssh" -j"$jobs" >/dev/null
 cmake --install "$work/libssh" >/dev/null
-echo "$crypto" > "$prefix/crypto"
+echo "$done_mark" > "$prefix/crypto"
 rm -rf "$work"

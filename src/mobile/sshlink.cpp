@@ -16,8 +16,10 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <condition_variable>
 #include <deque>
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -51,7 +53,23 @@ std::string keyLine(ssh_key key, const std::string &comment, std::string &error)
 
 } // namespace
 
+namespace {
+// libssh starts itself when loaded; this says whether that worked (its crypto seeded), so that a
+// broken build says so instead of crashing at the first random number.
+bool libsshReady(std::string &error) {
+    static const int started = ssh_init();
+    if (started != SSH_OK) {
+        error = "libssh did not start (its crypto library could not be set up)";
+        return false;
+    }
+    return true;
+}
+} // namespace
+
 std::string ensureIdentity(const std::string &identity, const std::string &comment, std::string &error) {
+    if (!libsshReady(error)) {
+        return {};
+    }
     ssh_key key = nullptr;
     if (ssh_pki_import_privkey_file(identity.c_str(), nullptr, nullptr, nullptr, &key) != SSH_OK) {
         if (ssh_pki_generate(SSH_KEYTYPE_ED25519, 0, &key) != SSH_OK) {
@@ -157,6 +175,10 @@ public:
             ssh_disconnect(session_);
             ssh_free(session_);
         }
+        if (jumpThread_.joinable()) {
+            *jumpStop_ = true;
+            jumpThread_.join();
+        }
         if (key_) {
             ssh_key_free(key_);
         }
@@ -179,6 +201,9 @@ private:
     // Returns true when the program ended (code set), false when the link closed (reason set).
     bool session(std::string &reason, int &code) {
         const auto &c = setup_.computer;
+        if (!libsshReady(reason)) {
+            return false;
+        }
         session_ = ssh_new();
         if (!session_) {
             reason = "cannot start ssh";
@@ -192,6 +217,11 @@ private:
         ssh_options_set(session_, SSH_OPTIONS_PORT, &port);
         ssh_options_set(session_, SSH_OPTIONS_USER, c.user.c_str());
         ssh_options_set(session_, SSH_OPTIONS_TIMEOUT, &timeout);
+        // MATTERM_SSH_DEBUG=1..4: libssh's own log on standard error (desktop debugging).
+        if (const char *debug = std::getenv("MATTERM_SSH_DEBUG")) {
+            int verbosity = std::atoi(debug);
+            ssh_options_set(session_, SSH_OPTIONS_LOG_VERBOSITY, &verbosity);
+        }
         ssh_options_set(session_, SSH_OPTIONS_PROCESS_CONFIG, &no); // Not ~/.ssh/config: the app's own.
         // libssh's own folder (~/.ssh by default; a phone has no such thing): the app's.
         const auto slash = setup_.identity.rfind('/');
@@ -199,27 +229,11 @@ private:
         ssh_options_set(session_, SSH_OPTIONS_SSH_DIR, folder.c_str());
         ssh_options_set(session_, SSH_OPTIONS_KNOWNHOSTS, setup_.knownHosts.c_str());
         ssh_options_set(session_, SSH_OPTIONS_GLOBAL_KNOWNHOSTS, unused.c_str());
-        if (!c.jump.empty()) {
-#if LIBSSH_VERSION_INT >= SSH_VERSION_INT(0, 11, 0)
-            jump_.userdata = this;
-            jump_.before_connection = [](ssh_session jump, void *self) {
-                return static_cast<Worker *>(self)->jumpOptions(jump);
-            };
-            jump_.verify_knownhost = [](ssh_session jump, void *self) {
-                return static_cast<Worker *>(self)->hostKey(jump, "the jump host") ? 0 : -1;
-            };
-            jump_.authenticate = [](ssh_session jump, void *self) {
-                return static_cast<Worker *>(self)->jumpLogin(jump) ? 0 : -1;
-            };
-            if (ssh_options_set(session_, SSH_OPTIONS_PROXYJUMP, c.jump.c_str()) != SSH_OK ||
-                ssh_options_set(session_, SSH_OPTIONS_PROXYJUMP_CB_LIST_APPEND, &jump_) != SSH_OK) {
-                reason = "bad jump host: " + error();
-                return false;
-            }
-#else
-            reason = "this build's libssh cannot go through a jump host (0.11 can)";
+        // Through a jump host: a session there of our own, a direct-tcpip channel from it to the
+        // computer, and this session speaking over that channel (a socket pair the jump's thread
+        // copies). Not libssh's ProxyJump: its thread never passed the computer's answers back.
+        if (!c.jump.empty() && !openJump(reason)) {
             return false;
-#endif
         }
 
         s_->status("Connecting to " + c.destination() + (c.jump.empty() ? "" : " via " + c.jump) + " ...");
@@ -231,7 +245,7 @@ private:
             reason = hostKeyProblem_.empty() ? "The host key was not accepted." : hostKeyProblem_;
             return false;
         }
-        if (!login(reason)) {
+        if (!login(session_, c.destination(), reason)) {
             return false;
         }
         if (!startForwards(reason)) {
@@ -268,6 +282,96 @@ private:
             }
         }
         return loop(reason, code);
+    }
+
+    // The jump host: logged in to like the computer (its own host key, this phone's key or a
+    // password), then a channel from it to the computer, joined to session_ by a socket pair.
+    bool openJump(std::string &reason) {
+        const auto &c = setup_.computer;
+        std::string spec = c.jump, user = c.user;
+        int port = 22;
+        if (const auto at = spec.rfind('@'); at != std::string::npos) {
+            user = spec.substr(0, at);
+            spec = spec.substr(at + 1);
+        }
+        if (const auto colon = spec.rfind(':'); colon != std::string::npos && spec.find(':') == colon) {
+            port = std::atoi(spec.c_str() + colon + 1);
+            spec = spec.substr(0, colon);
+        }
+        if (spec.empty() || port < 1 || port > 65535) {
+            reason = "bad jump host: " + c.jump;
+            return false;
+        }
+        ssh_session jump = ssh_new();
+        if (!jump) {
+            reason = "cannot start ssh";
+            return false;
+        }
+        long timeout = 15;
+        bool no = false;
+        const std::string unused = setup_.knownHosts + ".none";
+        const auto slash = setup_.identity.rfind('/');
+        const std::string folder = slash == std::string::npos ? "." : setup_.identity.substr(0, slash);
+        ssh_options_set(jump, SSH_OPTIONS_HOST, spec.c_str());
+        ssh_options_set(jump, SSH_OPTIONS_PORT, &port);
+        ssh_options_set(jump, SSH_OPTIONS_USER, user.c_str());
+        ssh_options_set(jump, SSH_OPTIONS_TIMEOUT, &timeout);
+        ssh_options_set(jump, SSH_OPTIONS_PROCESS_CONFIG, &no);
+        ssh_options_set(jump, SSH_OPTIONS_SSH_DIR, folder.c_str());
+        ssh_options_set(jump, SSH_OPTIONS_KNOWNHOSTS, setup_.knownHosts.c_str());
+        ssh_options_set(jump, SSH_OPTIONS_GLOBAL_KNOWNHOSTS, unused.c_str());
+        const std::string who = user + "@" + spec + (port == 22 ? "" : ":" + std::to_string(port));
+        const auto fail = [&](std::string why) {
+            reason = std::move(why);
+            ssh_disconnect(jump);
+            ssh_free(jump);
+            return false;
+        };
+        s_->status("Connecting to the jump host " + who + " ...");
+        if (ssh_connect(jump) != SSH_OK) {
+            return fail("Cannot connect to the jump host: " + std::string(ssh_get_error(jump)));
+        }
+        if (!hostKey(jump, "the jump host " + spec)) {
+            return fail(hostKeyProblem_.empty() ? "The jump host's key was not accepted." : hostKeyProblem_);
+        }
+        if (!login(jump, who, reason)) {
+            return fail("Jump host: " + reason);
+        }
+        ssh_channel channel = ssh_channel_new(jump);
+        if (!channel || ssh_channel_open_forward(channel, c.host.c_str(), c.port, "127.0.0.1", 0) != SSH_OK) {
+            if (channel) {
+                ssh_channel_free(channel);
+            }
+            return fail("The jump host cannot reach " + c.host + ":" + std::to_string(c.port) + ": " +
+                        ssh_get_error(jump));
+        }
+        int pair[2];
+        if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0) {
+            ssh_channel_free(channel);
+            return fail("no socket pair");
+        }
+        ssh_options_set(session_, SSH_OPTIONS_FD, &pair[0]);
+        // From here the jump session belongs to its thread alone.
+        jumpThread_ = std::thread([jump, channel, fd = pair[1], stop = jumpStop_] {
+            std::vector<Bridge> bridges;
+            ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
+            bridges.push_back({fd, channel});
+            while (!bridges.empty() && !*stop && ssh_is_connected(jump)) {
+                if (!pump(bridges)) {
+                    pollfd waits[2] = {{ssh_get_fd(jump), POLLIN, 0},
+                                       {fd, short(POLLIN | (bridges[0].toFd.empty() ? 0 : POLLOUT)), 0}};
+                    ::poll(waits, 2, 15);
+                }
+            }
+            for (auto &b : bridges) { // Not finished: the computer's connection goes too.
+                ::close(b.fd);
+                ssh_channel_close(b.channel);
+                ssh_channel_free(b.channel);
+            }
+            ssh_disconnect(jump);
+            ssh_free(jump);
+        });
+        return true;
     }
 
     static std::string lastLine(std::string text) {
@@ -315,20 +419,6 @@ private:
         return true;
     }
 
-#if LIBSSH_VERSION_INT >= SSH_VERSION_INT(0, 11, 0)
-    int jumpOptions(ssh_session jump) {
-        bool no = false;
-        const std::string unused = setup_.knownHosts + ".none";
-        ssh_options_set(jump, SSH_OPTIONS_PROCESS_CONFIG, &no);
-        ssh_options_set(jump, SSH_OPTIONS_KNOWNHOSTS, setup_.knownHosts.c_str());
-        ssh_options_set(jump, SSH_OPTIONS_GLOBAL_KNOWNHOSTS, unused.c_str());
-        return 0;
-    }
-    bool jumpLogin(ssh_session jump) {
-        // The jump host takes the same key (no password questions on the way).
-        return loadKey() && ssh_userauth_publickey(jump, nullptr, key_) == SSH_AUTH_SUCCESS;
-    }
-#endif
 
     // Trust on first use: an unknown key is asked about, a changed one refused unless the person
     // types "yes" after a warning.
@@ -396,14 +486,15 @@ private:
                SSH_OK;
     }
 
-    bool login(std::string &reason) {
-        int rc = ssh_userauth_none(session_, nullptr);
+    // Logs `s` in as `who`: this phone's key, else a password (then the key is offered).
+    bool login(ssh_session s, const std::string &who, std::string &reason) {
+        int rc = ssh_userauth_none(s, nullptr);
         if (rc == SSH_AUTH_SUCCESS) {
             return true;
         }
-        const int methods = ssh_userauth_list(session_, nullptr);
+        const int methods = ssh_userauth_list(s, nullptr);
         if ((methods & SSH_AUTH_METHOD_PUBLICKEY) && loadKey()) {
-            rc = ssh_userauth_publickey(session_, nullptr, key_);
+            rc = ssh_userauth_publickey(s, nullptr, key_);
             if (rc == SSH_AUTH_SUCCESS) {
                 return true;
             }
@@ -415,24 +506,24 @@ private:
         }
         for (int attempt = 0; attempt < 3; ++attempt) {
             const auto password = s_->ask(SshLink::Question::Kind::Password,
-                                          "Password for " + setup_.computer.destination() + ": ", true);
+                                          "Password for " + who + ": ", true);
             if (password.empty()) {
                 reason = "Login cancelled.";
                 return false;
             }
             rc = SSH_AUTH_DENIED;
             if (methods & SSH_AUTH_METHOD_PASSWORD) {
-                rc = ssh_userauth_password(session_, nullptr, password.c_str());
+                rc = ssh_userauth_password(s, nullptr, password.c_str());
             }
             if (rc != SSH_AUTH_SUCCESS && (methods & SSH_AUTH_METHOD_INTERACTIVE)) {
-                rc = interactive(password);
+                rc = interactive(s, password);
             }
             if (rc == SSH_AUTH_SUCCESS) {
-                offerKey();
+                offerKey(s);
                 return true;
             }
             if (rc == SSH_AUTH_ERROR) {
-                reason = "Login failed: " + error();
+                reason = "Login failed: " + std::string(ssh_get_error(s));
                 return false;
             }
             s_->status("Wrong password.");
@@ -442,19 +533,19 @@ private:
     }
 
     // keyboard-interactive with one question (the usual "Password:"), answered with `password`.
-    int interactive(const std::string &password) {
-        int rc = ssh_userauth_kbdint(session_, nullptr, nullptr);
+    int interactive(ssh_session s, const std::string &password) {
+        int rc = ssh_userauth_kbdint(s, nullptr, nullptr);
         for (int round = 0; rc == SSH_AUTH_INFO && round < 4; ++round) {
-            const int prompts = ssh_userauth_kbdint_getnprompts(session_);
+            const int prompts = ssh_userauth_kbdint_getnprompts(s);
             for (int i = 0; i < prompts; ++i) {
-                ssh_userauth_kbdint_setanswer(session_, unsigned(i), password.c_str());
+                ssh_userauth_kbdint_setanswer(s, unsigned(i), password.c_str());
             }
-            rc = ssh_userauth_kbdint(session_, nullptr, nullptr);
+            rc = ssh_userauth_kbdint(s, nullptr, nullptr);
         }
         return rc;
     }
 
-    void offerKey() {
+    void offerKey(ssh_session s) {
         std::string why;
         const auto line = ensureIdentity(setup_.identity, "matterm-phone", why);
         if (line.empty()) {
@@ -467,7 +558,7 @@ private:
             return;
         }
         std::string out;
-        if (run(viaSh(authorizeKeyScript(line)), {}, out) == 0 && out.find("authorized") != std::string::npos) {
+        if (run(s, viaSh(authorizeKeyScript(line)), {}, out) == 0 && out.find("authorized") != std::string::npos) {
             s_->status("The key is authorized.");
         }
         else {
@@ -478,7 +569,11 @@ private:
     // Runs a command; its standard output in `out` (and its error output too, or in `err` when
     // given), `input` as its standard input. The exit status, or -1 when the command could not run.
     int run(const std::string &command, const std::string &input, std::string &out, std::string *err = nullptr) {
-        ssh_channel channel = ssh_channel_new(session_);
+        return run(session_, command, input, out, err);
+    }
+    int run(ssh_session s, const std::string &command, const std::string &input, std::string &out,
+            std::string *err = nullptr) {
+        ssh_channel channel = ssh_channel_new(s);
         if (!channel) {
             return -1;
         }
@@ -714,6 +809,9 @@ private:
     // Copies what can be copied without waiting; true when something moved. A bridge whose ends
     // are both done is closed.
     bool pumpBridges() {
+        return pump(bridges_);
+    }
+    static bool pump(std::vector<Bridge> &bridges_) {
         bool any = false;
         char buffer[16384];
         for (std::size_t i = 0; i < bridges_.size();) {
@@ -866,9 +964,8 @@ private:
     std::string daemonSocket_;
     std::vector<Bridge> bridges_;
     std::vector<Listener> listeners_;
-#if LIBSSH_VERSION_INT >= SSH_VERSION_INT(0, 11, 0)
-    ssh_jump_callbacks_struct jump_{};
-#endif
+    std::thread jumpThread_;
+    std::shared_ptr<std::atomic<bool>> jumpStop_ = std::make_shared<std::atomic<bool>>(false);
 };
 
 } // namespace

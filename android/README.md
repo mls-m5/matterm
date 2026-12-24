@@ -13,8 +13,8 @@ It starts with the list of computers, typed like a shell:
 - `n` adds a computer, asking field by field (Enter keeps what is in brackets):
   - host (a name or an address), user, port;
   - **jump host**: `[user@]host[:port]` of a computer to go through (ssh's ProxyJump), `-` for none.
-    The app logs in to the jump host with its own key (no password there: authorize the key on it
-    first, see below);
+    The app logs in there as on the computer: its host key is asked about the first time, then the
+    phone's key, else a password (and the app offers to authorize its key there too);
   - what to run: `t` the computer's terminals in tabs (the default), `m` matmux in one terminal, `s` a
     plain shell (no terminals that stay, no coming back);
   - **ports to forward**, as ssh's `-L` and `-R`, separated by spaces: `L8080:localhost:80` makes the
@@ -50,9 +50,9 @@ list, also matmux's), End this terminal (a second tap ends its program), Disconn
 the terminals keep running). On the list of computers it pastes. Arrows and Enter work in it too;
 Escape or a tap beside it closes it.
 
-**Authorizing the phone's key on a jump host:** add the jump host as a computer of its own with `s`
-(a plain shell) and connect once with its password: the app then offers to add its key there. Or copy
-the key with `k` and paste it into `~/.ssh/authorized_keys` on it.
+**Authorizing the phone's key:** after a password login (on the computer or the jump host) the app
+offers to add its key to `~/.ssh/authorized_keys` there. Or copy the key with `k` and paste it in
+yourself.
 
 Escape (or Ctrl+C) stops a connection while it is being made. When the connection is lost, the app says
 so and connects again at once, then after 2, 4, 8 ... up to 30 seconds (Enter: now, Escape: stop);
