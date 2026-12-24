@@ -17,7 +17,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace {
 using Surface = std::unique_ptr<SDL_Surface, decltype(&SDL_FreeSurface)>;
@@ -156,8 +158,30 @@ struct GlyphAtlas::Impl {
     Font font{nullptr, TTF_CloseFont};
 #ifdef MATTERM_HAS_SYSTEM_FALLBACK
     SystemFonts systemFonts;
-    int pixelSize = 0;
 #endif
+    int pixelSize = 0;
+    // Symbol fonts shipped beside the font (cmake/BundledFont.cmake), tried before the system's:
+    // opened when the first missing character needs them.
+    std::string fontFolder;
+    std::vector<Font> bundled;
+    bool bundledOpened = false;
+    TTF_Font *bundledMatch(char32_t codePoint) {
+        if (!bundledOpened) {
+            bundledOpened = true;
+            for (const char *name : {"NotoSansSymbols2-Regular.ttf", "NotoSansSymbols-Regular.ttf"}) {
+                Font f(TTF_OpenFontDPI((fontFolder + name).c_str(), pixelSize, 72, 72), TTF_CloseFont);
+                if (f) {
+                    bundled.push_back(std::move(f));
+                }
+            }
+        }
+        for (auto &f : bundled) {
+            if (TTF_GlyphIsProvided32(f.get(), codePoint)) {
+                return f.get();
+            }
+        }
+        return nullptr;
+    }
     std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> texture{
         nullptr, SDL_DestroyTexture};
     std::unordered_map<std::uint64_t, Glyph> glyphs;
@@ -184,9 +208,9 @@ GlyphAtlas::GlyphAtlas(SDL_Renderer &renderer,
     if (!impl_->font) {
         throw std::runtime_error(TTF_GetError());
     }
-#ifdef MATTERM_HAS_FONTCONFIG
     impl_->pixelSize = pixelSize;
-#endif
+    const auto slash = fontPath.rfind('/');
+    impl_->fontFolder = slash == std::string::npos ? std::string() : fontPath.substr(0, slash + 1);
     impl_->width = textureWidth;
     impl_->height = textureHeight;
     impl_->texture.reset(SDL_CreateTexture(&renderer,
@@ -239,8 +263,11 @@ Glyph GlyphAtlas::getOrInsert(char32_t codePoint, CellAttribute attributes) {
     auto *font = state.font.get();
     TTF_Font *fallback = nullptr;
     const bool provided = TTF_GlyphIsProvided32(font, codePoint);
-#ifdef MATTERM_HAS_SYSTEM_FALLBACK
     if (!provided) {
+        fallback = state.bundledMatch(codePoint);
+    }
+#ifdef MATTERM_HAS_SYSTEM_FALLBACK
+    if (!provided && !fallback) {
         fallback = state.systemFonts.match(codePoint, state.pixelSize);
     }
 #endif

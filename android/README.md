@@ -169,7 +169,9 @@ addresses into files and lines with the unstripped copies `build-apk.sh` keeps i
 $ANDROID_HOME/ndk/*/ndk-stack -sym build-android/symbols/arm64-v8a -i crash.txt
 ```
 
-Characters JetBrains Mono lacks come from the phone's own fonts (/system/fonts: symbols, maths, CJK,
+Characters JetBrains Mono lacks come first from the symbol fonts shipped beside it (Noto Sans Symbols
+and Symbols 2: ⏵ ⏺ ⎿ ✓ ★ and the like, which Claude Code and others draw with), then from the phone's
+own fonts (/system/fonts: symbols, maths, CJK,
 other scripts), colour emoji too (FreeType with libpng), one cell wide for now.
 
 When another window (the desktop, matmux) takes a terminal over, the app says so; Enter takes it back,
