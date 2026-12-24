@@ -7,6 +7,7 @@
 #include "daemonsession.h"
 #include "fontpath.h"
 #include "launcher.h"
+#include "palette.h"
 #ifdef MATTERM_MOBILE_LOCAL_SHELL
 #include "ptylink.h"
 #endif
@@ -239,6 +240,15 @@ public:
     }
 
     bool input(std::string_view bytes) override {
+        if (paletteOpen_) {
+            if (const auto chosen = palette_.key(bytes)) {
+                runPalette(*chosen);
+            }
+            if (paletteOpen_) {
+                drawPalette();
+            }
+            return true;
+        }
         if (menuOpen_) {
             if (const auto choice = sideMenu_.key(bytes)) {
                 choose(*choice);
@@ -278,7 +288,20 @@ public:
         return !(state_ == State::Ssh && terminal_ && replayEnd_ > 0 && terminal_->receivedOffset() <= replayEnd_);
     }
 
+    void palette() override {
+        paletteOpen_ = !paletteOpen_;
+        if (paletteOpen_) {
+            menuOpen_ = false;
+            palette_.open(paletteItems());
+            drawPalette();
+            if (tabs() && ssh_ && ssh_->connected()) {
+                refreshList({}, false); // Terminals as they are now; the palette follows.
+            }
+        }
+    }
+
     void menu() override {
+        paletteOpen_ = false;
         menuOpen_ = !menuOpen_;
         if (menuOpen_) {
             updateMenu();
@@ -290,9 +313,18 @@ public:
         }
     }
     const TerminalModel *overlay() const override {
-        return menuOpen_ ? menuModel_.get() : nullptr;
+        return paletteOpen_ ? paletteModel_.get() : menuOpen_ ? menuModel_.get() : nullptr;
     }
     void overlayTap(int, int row) override {
+        if (paletteOpen_) {
+            if (const auto chosen = palette_.tap(row)) {
+                runPalette(*chosen);
+            }
+            if (paletteOpen_) {
+                drawPalette();
+            }
+            return;
+        }
         if (const auto choice = sideMenu_.tap(row)) {
             choose(*choice);
         }
@@ -317,7 +349,7 @@ public:
     // in order (keys typed as on the keyboard; text waited for on the screen, up to 30 s each; a
     // row of the side menu tapped, opening it first).
     struct Step {
-        enum class Kind { Type, Expect, Menu } kind = Kind::Type;
+        enum class Kind { Type, Expect, Menu, Palette } kind = Kind::Type;
         std::string text;
     };
     std::vector<Step> steps;
@@ -354,6 +386,17 @@ public:
                     link()->sendInput(step.text);
                 }
                 frame();
+                continue;
+            }
+            if (step.kind == Step::Kind::Palette) {
+                // Open it, type what finds the command, Enter.
+                if (!paletteOpen_) {
+                    palette();
+                }
+                frame();
+                input(step.text + "\r");
+                frame();
+                std::cout << "palette: " << step.text << "\n";
                 continue;
             }
             if (step.kind == Step::Kind::Menu) {
@@ -442,6 +485,7 @@ private:
         menu_ = program(std::move(launcher));
         state_ = State::Menu;
         menuOpen_ = false;
+        paletteOpen_ = false;
     }
 
     void handle(const mobile::Launcher::Request &request) {
@@ -691,6 +735,10 @@ private:
         if (menuOpen_) {
             drawMenu();
         }
+        if (paletteOpen_) {
+            palette_.update(paletteItems());
+            drawPalette();
+        }
         if (!show || terminal_) {
             return;
         }
@@ -766,6 +814,109 @@ private:
 
     static std::string shortAgo(std::uint64_t ms) {
         return mobile::shortAge(ms) + " ago";
+    }
+
+    // The palette's commands for what is on now (src/mobile/palette.h).
+    std::vector<mobile::Palette::Item> paletteItems() const {
+        std::vector<mobile::Palette::Item> items;
+        const bool connected = state_ == State::Ssh && ssh_ && ssh_->connected();
+        if (state_ == State::Menu) {
+            for (std::size_t i = 0; i < computers_.size(); ++i) {
+                items.push_back({"Connect to " + computers_[i].name, "connect:" + std::to_string(i)});
+            }
+#ifdef MATTERM_MOBILE_LOCAL_SHELL
+            items.push_back({"A shell on this phone", "shell"});
+#endif
+            items.push_back({"Demo", "demo"});
+        }
+        if (tabs() && connected) {
+            for (const auto &t : sideMenu_.content().terminals) {
+                if (t.id != currentId_) {
+                    items.push_back({"Show " + t.label + (t.detail.empty() ? "" : "  " + t.detail), "switch:" + t.id});
+                }
+            }
+            items.push_back({"New terminal", "new"});
+            if (!currentId_.empty()) {
+                items.push_back({"Rename this terminal", "rename", "New name:", sideMenu_.content().currentName});
+                items.push_back({"End this terminal", "end", "Type yes to end it:"});
+            }
+        }
+        items.push_back({"Paste", "paste"});
+        items.push_back({"Larger text", "larger"});
+        items.push_back({"Smaller text", "smaller"});
+        items.push_back({"Side menu", "menu"});
+        if (!messages_.empty()) {
+            items.push_back({"Messages of the connection", "messages"});
+        }
+        if (state_ == State::Ssh || state_ == State::Waiting || state_ == State::Local) {
+            items.push_back({connected || state_ == State::Local ? "Disconnect" : "Stop connecting", "disconnect"});
+        }
+        return items;
+    }
+
+    void drawPalette() {
+        const int columns = std::max(16, screen_->columns());
+        const int rows = std::max(4, screen_->rows());
+        if (!paletteModel_ || int(paletteModel_->columns()) != columns || int(paletteModel_->rows()) != rows) {
+            paletteParser_.reset();
+            paletteModel_ = std::make_unique<TerminalModel>(std::size_t(columns), std::size_t(rows), 0);
+            paletteParser_ = std::make_unique<VtParser>(*paletteModel_);
+        }
+        paletteParser_->feed(palette_.drawing(columns, rows));
+    }
+
+    // What the palette chose ("id" or "id:words").
+    void runPalette(const std::string &chosen) {
+        const auto colon = chosen.find(':');
+        const std::string id = chosen.substr(0, colon);
+        const std::string words = colon == std::string::npos ? std::string() : chosen.substr(colon + 1);
+        paletteOpen_ = false;
+        if (id == "switch") {
+            std::uint64_t end = 0;
+            for (const auto &e : terminals_) {
+                if (e.id == words) {
+                    end = e.outputEnd;
+                }
+            }
+            openTerminal(words, 0, end);
+        }
+        else if (id == "new") {
+            openTerminal({}, 0);
+        }
+        else if (id == "rename") {
+            rename(currentId_, words);
+        }
+        else if (id == "end") {
+            if (words == "yes" && terminal_) {
+                terminal_->close();
+            }
+        }
+        else if (id == "paste") {
+            screen_->paste();
+        }
+        else if (id == "larger" || id == "smaller") {
+            screen_->zoom(id == "larger" ? 1 : -1);
+        }
+        else if (id == "menu") {
+            menu();
+        }
+        else if (id == "messages") {
+            menu();
+            sideMenu_.showMessages();
+            drawMenu();
+        }
+        else if (id == "disconnect") {
+            next_ = [this] { showMenu("Disconnected."); };
+        }
+        else if (id == "connect") {
+            handle(mobile::Launcher::Request{mobile::Launcher::Request::Kind::Connect, std::size_t(std::atoi(words.c_str()))});
+        }
+        else if (id == "shell") {
+            next_ = [this] { openLocalShell(); };
+        }
+        else if (id == "demo") {
+            handle(mobile::Launcher::Request{mobile::Launcher::Request::Kind::Demo});
+        }
     }
 
     void drawMenu() {
@@ -955,6 +1106,11 @@ private:
     // The side menu, drawn as a terminal of its own over the left of the screen.
     mobile::SideMenu sideMenu_;
     bool menuOpen_ = false;
+    // The palette, drawn over the whole terminal.
+    mobile::Palette palette_;
+    bool paletteOpen_ = false;
+    std::unique_ptr<TerminalModel> paletteModel_;
+    std::unique_ptr<VtParser> paletteParser_;
     std::unique_ptr<TerminalModel> menuModel_;
     std::unique_ptr<VtParser> menuParser_;
 };
@@ -987,6 +1143,9 @@ int main(int argc, char **argv) {
         }
         else if (arg == "--smoke-test") {
             config.hidden = true;
+        }
+        else if (arg == "--palette" && i + 1 < argc) {
+            steps.push_back({MobileHost::Step::Kind::Palette, argv[++i]});
         }
         else if (arg == "--menu" && i + 1 < argc) {
             steps.push_back({MobileHost::Step::Kind::Menu, argv[++i]});

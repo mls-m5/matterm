@@ -41,6 +41,8 @@ public:
     virtual void paste() = 0;
     // Forgets everything shown: screen, history, modes and colours (another terminal comes).
     virtual void reset() = 0;
+    // A bigger (positive) or smaller font, in steps as a pinch makes them.
+    virtual void zoom(int steps) = 0;
 };
 
 class TerminalWindowHost {
@@ -75,7 +77,10 @@ public:
     }
     // The side menu: ≡ in the row of extra keys, a swipe from the left edge, or Ctrl+Shift+M.
     virtual void menu() {}
-    // What to draw over the left of the terminal while the menu is open (null: nothing), and a
+    // The palette: Cmd in the row of extra keys, or Ctrl+Shift+P. Drawn as the overlay too.
+    virtual void palette() {}
+    // What to draw over the left of the terminal while the menu is open (null: nothing; the last
+    // model shown must stay valid while it covers itself up, a sixth of a second), and a
     // tap on it (its column and row) or beside it (-1, -1). Keys go to input() meanwhile.
     virtual const TerminalModel *overlay() const {
         return nullptr;

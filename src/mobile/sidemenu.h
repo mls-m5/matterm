@@ -125,6 +125,11 @@ public:
         return std::nullopt;
     }
 
+    // Shows the messages (the palette's Messages).
+    void showMessages() {
+        reading_ = !content_.messages.empty();
+    }
+
     bool renaming() const {
         return renaming_.has_value();
     }

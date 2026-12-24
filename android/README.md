@@ -76,8 +76,13 @@ The phone's interface:
   the newest output.
 - **Long press**, then drag: selects from the word under the finger; lifting the finger copies it.
 - **Pinch**: a bigger or smaller font.
-- **The row of extra keys** at the bottom: Esc, Ctrl, Alt, Tab, the arrows, PgUp and PgDn. Ctrl and Alt
-  hold for the next key (shown reversed); a second tap lets go. Ctrl then `c` sends Ctrl+C.
+- **The rows of extra keys** at the bottom: ≡ (the side menu), Esc, Ctrl, Alt, Tab, the arrows, PgUp and
+  PgDn; then Cmd (the palette), `| ~ / - _ $ \``, Home and End. Ctrl and Alt hold for the next key
+  (shown reversed); a second tap lets go. Ctrl then `c` sends Ctrl+C.
+- **The palette** (Cmd, or Ctrl+Shift+P on the desktop): type a few letters of what to do (every word
+  counts), Enter or a tap: show another terminal, a new one, rename or end this one, paste, larger or
+  smaller text, the side menu, the connection's messages, disconnect; on the list, connect to a
+  computer. The side menu and the palette uncover themselves from the left as they open and close.
 
 ## Trying it on the desktop
 

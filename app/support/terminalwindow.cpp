@@ -83,16 +83,18 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
     SdlBackend backend(*window, config.font, devicePixels(), config.hidden);
     backend.setReserveScrollbarStrip(true);
 
-    // The terminal fills the window; with the touch interface the row of extra
-    // keys (src/frontend/keybar.h) takes the bottom, three text rows high.
+    // The terminal fills the window; with the touch interface the rows of extra
+    // keys (src/frontend/keybar.h) take the bottom, each two text rows high.
     Keybar keybar;
-    TerminalModel barModel(Keybar::count, Keybar::rows, 0);
+    TerminalModel barModel0(11, 1, 0), barModel1(10, 1, 0);
+    TerminalModel *barModels[Keybar::keyRows] = {&barModel0, &barModel1};
     // With the touch interface, scrolled up: a ↓ at the bottom right goes back to the newest
     // output (drawn as a small reversed terminal, so it shows without telling colours apart).
     TerminalModel downModel(5, 3, 0);
     VtParser downParser(downModel);
     downParser.feed("\x1b[?25l\x1b[7m\x1b[1;1H     \x1b[2;1H  ↓  \x1b[3;1H     \x1b[0m");
-    VtParser barParser(barModel);
+    VtParser barParser0(barModel0), barParser1(barModel1);
+    VtParser *barParsers[Keybar::keyRows] = {&barParser0, &barParser1};
     struct Areas {
         PixelBox terminal, bar;
     };
@@ -104,7 +106,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         out.terminal = {0, 0, std::max(width, 1), std::max(height, 1)};
         if (touchUi) {
             const int bar = std::min(height / 2,
-                                     Keybar::rows * backend.cellHeight());
+                                     Keybar::keyRows * Keybar::rowHeight * backend.cellHeight());
             if (bar > 0) {
                 out.terminal.h = height - bar;
                 out.bar = {0, height - bar, width, bar};
@@ -205,6 +207,11 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         return {area.x + area.w - w - margin, area.y + area.h - h - margin, w, h};
     };
     // The terminal, then the extra keys with a line between each.
+    // The overlay being uncovered or covered (0 hidden .. 1 shown), and the last one shown: the
+    // host keeps it while it covers itself up.
+    const TerminalModel *lastOverlay = nullptr;
+    double overlayOpen = 0;
+    Uint64 overlayAt = SDL_GetTicks64();
     const auto draw = [&](const RenderFrame &frame) {
         const auto area = areas();
         backend.setViewport(
@@ -216,9 +223,22 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
             button.palette = &defaultPalette;
             backend.render(button);
         }
-        if (const TerminalModel *overlay = host.overlay()) {
-            const int width = std::min(area.terminal.w,
-                                       int(overlay->columns()) * backend.cellWidth() + backend.cellWidth() / 2);
+        // The overlay (side menu, palette) uncovers itself from the left when it opens and covers
+        // itself up when it closes, in about a sixth of a second.
+        const Uint64 nowMs = SDL_GetTicks64();
+        if (const TerminalModel *shown = host.overlay()) {
+            lastOverlay = shown;
+        }
+        const double target = host.overlay() ? 1.0 : 0.0;
+        const double stepAmount = double(nowMs - overlayAt) / 160.0;
+        overlayAt = nowMs;
+        overlayOpen = target > overlayOpen ? std::min(target, overlayOpen + stepAmount)
+                                           : std::max(target, overlayOpen - stepAmount);
+        const double eased = 1 - (1 - overlayOpen) * (1 - overlayOpen) * (1 - overlayOpen);
+        if (const TerminalModel *overlay = overlayOpen > 0 ? lastOverlay : nullptr) {
+            const int full = std::min(area.terminal.w,
+                                      int(overlay->columns()) * backend.cellWidth() + backend.cellWidth() / 2);
+            const int width = std::max(1, int(full * eased));
             backend.setViewport(area.terminal.x, area.terminal.y, width, area.terminal.h);
             auto menu = overlay->frame(backend.cellHeight());
             menu.palette = &defaultPalette;
@@ -226,25 +246,29 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
             backend.drawRect({area.terminal.x + width, area.terminal.y, 2, area.terminal.h}, Rgb8{170, 170, 170});
         }
         if (!area.bar.empty()) {
-            backend.setViewport(area.bar.x, area.bar.y, area.bar.w, area.bar.h);
             const int columns = std::max(1, area.bar.w / backend.cellWidth());
-            if (barModel.columns() != std::size_t(columns)) {
-                barModel.resize(std::size_t(columns), Keybar::rows);
-            }
-            barParser.feed(keybar.drawing(columns));
-            auto bar = barModel.frame(backend.cellHeight());
-            bar.palette = &defaultPalette;
-            backend.render(bar);
+            const int band = area.bar.h / Keybar::keyRows;
             const Rgb8 line{128, 128, 128};
-            backend.drawRect({area.bar.x, area.bar.y, area.bar.w, 1}, line);
-            for (int i = 1; i < Keybar::count && columns >= Keybar::count;
-                 ++i) {
-                backend.drawRect({Keybar::keyStart(i, columns) *
-                                      backend.cellWidth(),
-                                  area.bar.y + backend.cellHeight() / 2,
-                                  1,
-                                  area.bar.h - backend.cellHeight()},
-                                 line);
+            for (int r = 0; r < Keybar::keyRows; ++r) {
+                // The band of the row in the key colour, its one line of labels in the middle.
+                const int top = area.bar.y + r * band;
+                backend.drawRect({area.bar.x, top, area.bar.w, band}, defaultPalette.background);
+                if (barModels[r]->columns() != std::size_t(columns)) {
+                    barModels[r]->resize(std::size_t(columns), 1);
+                }
+                barParsers[r]->feed(keybar.drawing(r, columns));
+                backend.setViewport(area.bar.x, top + (band - backend.cellHeight()) / 2, area.bar.w,
+                                    std::min(band, backend.cellHeight()));
+                auto keys = barModels[r]->frame(backend.cellHeight());
+                keys.palette = &defaultPalette;
+                backend.render(keys);
+                backend.drawRect({area.bar.x, top, area.bar.w, 1}, line);
+                const int count = int(Keybar::row(r).size());
+                for (int i = 1; i < count && columns >= count; ++i) {
+                    backend.drawRect({Keybar::keyStart(i, columns, count) * backend.cellWidth(),
+                                      top + band / 5, 1, band - 2 * (band / 5)},
+                                     line);
+                }
             }
         }
         backend.present();
@@ -269,6 +293,12 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         }
         void reset() override {
             resetNow();
+        }
+        std::function<void(int)> zoomNow;
+        void zoom(int steps) override {
+            if (zoomNow) {
+                zoomNow(steps);
+            }
         }
         void print(std::string_view bytes) override {
             parser.feed(bytes);
@@ -315,6 +345,22 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
     const auto modes = [&]() -> const TerminalModes & {
         return parser.modes();
     };
+    // A bigger or smaller font by `steps` (a pinch, the palette).
+    const auto zoom = [&](int steps) {
+        const int size = touchUi ? steppedFontSize(fontSize, steps) : std::clamp(fontSize + steps, 6, 128);
+        if (size != fontSize) {
+            const int old = fontSize;
+            fontSize = size;
+            try {
+                backend.setPixelSize(devicePixels());
+            }
+            catch (const std::exception &) {
+                fontSize = old; // The old font is kept.
+            }
+            fit();
+        }
+    };
+    screen.zoomNow = zoom;
     Fling fling; // A scroll thrown with the finger goes on after it lifts.
     const auto seconds = [] { return double(SDL_GetTicks64()) / 1000; };
     const auto send = [&](const std::string &bytes) {
@@ -469,19 +515,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
                     break;
                 case Kind::Pinch: {
                     fling.stop();
-                    const int size =
-                        steppedFontSize(fontSize, int(action.amount));
-                    if (size != fontSize) {
-                        const int old = fontSize;
-                        fontSize = size;
-                        try {
-                            backend.setPixelSize(devicePixels());
-                        }
-                        catch (const std::exception &) {
-                            fontSize = old; // The old font is kept.
-                        }
-                        fit();
-                    }
+                    zoom(int(action.amount));
                     break;
                 }
                 }
@@ -576,10 +610,15 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
                 barFinger.reset();
                 const int columns =
                     std::max(1, area.bar.w / backend.cellWidth());
-                const auto key = Keybar::keyAt(
-                    int(x * scaleX) / backend.cellWidth(), columns);
+                const int band = std::max(1, area.bar.h / Keybar::keyRows);
+                const auto key = Keybar::keyAt(int(y * scaleY - area.bar.y) / band,
+                                               int(x * scaleX) / backend.cellWidth(), columns);
                 if (onBar && key == Keybar::Key::Menu) {
                     host.menu();
+                }
+                else if (onBar && key == Keybar::Key::Palette) {
+                    host.palette();
+                    SDL_StartTextInput(); // Its filter is typed.
                 }
                 else if (onBar && key) {
                     send(keybar.press(*key, modes()));
@@ -832,6 +871,9 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
                 }
                 else if (mod.control && mod.shift && key == SDLK_m) {
                     host.menu();
+                }
+                else if (mod.control && mod.shift && key == SDLK_p) {
+                    host.palette();
                 }
                 else if (mod.control && mod.shift && key == SDLK_v) {
                     if (!event.key.repeat) {

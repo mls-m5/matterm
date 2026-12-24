@@ -3,6 +3,7 @@
 #include "mls-unit-test/unittest.h"
 #include "computers.h"
 #include "launcher.h"
+#include "palette.h"
 #include "remotescript.h"
 #include "sidemenu.h"
 
@@ -402,6 +403,50 @@ TEST_CASE("Without a connection the menu only pastes") {
     EXPECT(text.find("Disconnect") == std::string::npos);
     const auto choice = menu.tap(SideMenu::top);
     EXPECT(choice && choice->action == SideMenu::Action::Paste);
+}
+
+TEST_CASE("The palette finds commands by every typed word, Enter chooses the highlighted one") {
+    Palette palette;
+    palette.open({{"New terminal", "new"}, {"Show vim  2m ago", "switch:a"}, {"Show build", "switch:b"},
+                  {"Paste", "paste"}});
+    EXPECT_EQ(palette.matches().size(), std::size_t(4));
+    palette.key("sh bu");
+    EXPECT_EQ(palette.matches().size(), std::size_t(1));
+    EXPECT(palette.drawing(40, 6).find("Show build") != std::string::npos);
+    const auto chosen = palette.key("\r");
+    EXPECT(chosen && *chosen == "switch:b");
+}
+
+TEST_CASE("Arrows move the highlight; Backspace widens the search; a tap chooses its row") {
+    Palette palette;
+    palette.open({{"New terminal", "new"}, {"Paste", "paste"}, {"Larger text", "larger"}});
+    palette.key("\x1b[B");
+    auto chosen = palette.key("\r");
+    EXPECT(chosen && *chosen == "paste");
+    palette.open({{"New terminal", "new"}, {"Paste", "paste"}});
+    palette.key("pas");
+    EXPECT_EQ(palette.matches().size(), std::size_t(1));
+    palette.key("\x7f\x7f\x7f");
+    EXPECT_EQ(palette.matches().size(), std::size_t(2));
+    chosen = palette.tap(2); // Row 0 is what is typed.
+    EXPECT(chosen && *chosen == "paste");
+    chosen = palette.tap(-1);
+    EXPECT(chosen && *chosen == "close");
+}
+
+TEST_CASE("A command that asks takes words first; Escape goes back, then closes") {
+    Palette palette;
+    palette.open({{"Rename this terminal", "rename", "New name:", "vim"}});
+    EXPECT(!palette.key("\r"));
+    EXPECT(palette.drawing(40, 4).find("New name: vim_") != std::string::npos);
+    palette.key("\x7f\x7f\x7f" "edit");
+    const auto chosen = palette.key("\r");
+    EXPECT(chosen && *chosen == "rename:edit");
+    palette.open({{"End this terminal", "end", "Type yes to end it:"}});
+    palette.key("\r");
+    EXPECT(!palette.key("\x1b")); // Back to the list.
+    const auto closed = palette.key("\x1b");
+    EXPECT(closed && *closed == "close");
 }
 
 TEST_SUIT_END
