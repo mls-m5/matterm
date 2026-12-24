@@ -6,12 +6,14 @@
 #include "cursorglide.h"
 #include "fontpath.h"
 #include "inputencoder.h"
+#include "keybar.h"
 #include "palette.h"
 #include "scriptedlink.h"
 #include "scriptedprogram.h"
 #include "sdlbackend.h"
 #include "sdlinput.h"
 #include "terminalmodel.h"
+#include "touchgesture.h"
 #include "vtparser.h"
 #include "windowsnap.h"
 #ifdef MATTERM_DEMO_TTY
@@ -57,6 +59,11 @@ void usage(std::ostream &out, const char *program) {
            "glides).\n"
            "  --sound              Film-terminal pips for revealed and typed "
            "text.\n"
+           "  --touch              The phone's way: a row of extra keys, finger "
+           "scroll,\n"
+           "                       long press to select and copy, pinch to zoom "
+           "(always\n"
+           "                       on in the Android app).\n"
 #ifdef MATTERM_DEMO_TTY
            "  --tty                Run in this terminal instead of a window.\n"
 #endif
@@ -88,7 +95,12 @@ int runWindow(const char *font,
               fakeos::Config pretend,
               bool smokeTest,
               bool smoothCursor,
-              bool sound) {
+              bool sound,
+              bool touchUi) {
+    if (touchUi) {
+        // Fingers are gestures (below); SDL must not also fake a mouse.
+        SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    }
     SdlRuntime runtime;
     std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
         SDL_CreateWindow("matterm demo",
@@ -102,8 +114,50 @@ int runWindow(const char *font,
     if (!window) {
         throw std::runtime_error(SDL_GetError());
     }
-    SdlBackend backend(*window, font, fontSize, smokeTest);
+    // On a phone the size is in density-independent pixels (160 per inch),
+    // so the text is as big on every screen.
+    double pixelRatio = 1;
+#ifdef __ANDROID__
+    float dpi = 0;
+    if (SDL_GetDisplayDPI(0, &dpi, nullptr, nullptr) == 0 && dpi > 0) {
+        pixelRatio = double(dpi) / 160;
+    }
+#endif
+    const auto devicePixels = [&] {
+        return touchUi ? fontDevicePixels(fontSize, pixelRatio) : fontSize;
+    };
+    SdlBackend backend(*window, font, devicePixels(), smokeTest);
     backend.setReserveScrollbarStrip(true);
+
+    // The terminal fills the window; with the touch interface the row of extra
+    // keys (src/frontend/keybar.h) takes the bottom, three text rows high.
+    Keybar keybar;
+    TerminalModel barModel(Keybar::count, Keybar::rows, 0);
+    VtParser barParser(barModel);
+    struct Areas {
+        PixelBox terminal, bar;
+    };
+    const auto areas = [&] {
+        Areas out;
+        int width = 0, height = 0;
+        SDL_GetRendererOutputSize(
+            SDL_GetRenderer(window.get()), &width, &height);
+        out.terminal = {0, 0, std::max(width, 1), std::max(height, 1)};
+        if (touchUi) {
+            const int bar = std::min(height / 2,
+                                     Keybar::rows * backend.cellHeight());
+            if (bar > 0) {
+                out.terminal.h = height - bar;
+                out.bar = {0, height - bar, width, bar};
+            }
+        }
+        return out;
+    };
+    const auto terminalArea = [&] {
+        const auto area = areas().terminal;
+        backend.setViewport(area.x, area.y, area.w, area.h);
+    };
+    terminalArea();
     pretend.columns = std::clamp(backend.columns(true), 1, 65535);
     pretend.rows = std::clamp(backend.rows(), 1, 65535);
 
@@ -173,6 +227,7 @@ int runWindow(const char *font,
     link->setEvents(std::move(events));
 
     auto fit = [&] {
+        terminalArea();
         const int columns = std::clamp(backend.columns(true), 1, 65535);
         const int rows = std::clamp(backend.rows(), 1, 65535);
         if (model.columns() != std::size_t(columns) ||
@@ -180,6 +235,37 @@ int runWindow(const char *font,
             model.resize(std::size_t(columns), std::size_t(rows));
             link->resize(columns, rows);
         }
+    };
+    // The terminal, then the extra keys with a line between each.
+    const auto draw = [&](const RenderFrame &frame) {
+        const auto area = areas();
+        backend.setViewport(
+            area.terminal.x, area.terminal.y, area.terminal.w, area.terminal.h);
+        backend.render(frame);
+        if (!area.bar.empty()) {
+            backend.setViewport(area.bar.x, area.bar.y, area.bar.w, area.bar.h);
+            const int columns = std::max(1, area.bar.w / backend.cellWidth());
+            if (barModel.columns() != std::size_t(columns)) {
+                barModel.resize(std::size_t(columns), Keybar::rows);
+            }
+            barParser.feed(keybar.drawing(columns));
+            auto bar = barModel.frame(backend.cellHeight());
+            bar.palette = &defaultPalette;
+            backend.render(bar);
+            const Rgb8 line{128, 128, 128};
+            backend.drawRect({area.bar.x, area.bar.y, area.bar.w, 1}, line);
+            for (int i = 1; i < Keybar::count && columns >= Keybar::count;
+                 ++i) {
+                backend.drawRect({Keybar::keyStart(i, columns) *
+                                      backend.cellWidth(),
+                                  area.bar.y + backend.cellHeight() / 2,
+                                  1,
+                                  area.bar.h - backend.cellHeight()},
+                                 line);
+            }
+        }
+        backend.present();
+        terminalArea();
     };
     if (smokeTest) {
         // Intro first frames, a skipped intro (it fades out, about a second), a
@@ -228,8 +314,7 @@ int runWindow(const char *font,
         const bool found = outputShown();
         auto frame = model.frame(backend.cellHeight());
         frame.palette = &palette;
-        backend.render(frame);
-        backend.present();
+        draw(frame);
         if (!found) {
             throw std::runtime_error(
                 "demo smoke: the command output is missing");
@@ -296,15 +381,202 @@ int runWindow(const char *font,
     CursorGlide::Config glideConfig;
     glideConfig.enabled = smoothCursor;
     CursorGlide cursorGlide(glideConfig);
+    // Fingers (the touch interface): docs/tasks/touch-gestures.md has the
+    // same gestures in the browser client.
+    TouchGesture touch;
+    double touchRows = 0; // Scrolled rows not sent yet as keys or wheel steps.
+    std::optional<SDL_FingerID> barFinger;
+    int fingerX = 0, fingerY = 0; // Window units.
+    // One finger dragged `rows` text rows (positive: down, like wheel up).
+    const auto touchScroll = [&](double rows) {
+        if (!mouseTracking() && !model.alternateScreen()) {
+            model.scrollBy(rows);
+            return;
+        }
+        touchRows += rows;
+        const int steps = int(std::trunc(touchRows));
+        touchRows -= steps;
+        for (int i = 0; i < std::min(std::abs(steps), 20); ++i) {
+            if (mouseTracking()) {
+                sendMouse(MouseEvent::Type::Press,
+                          steps > 0 ? MouseEvent::Button::WheelUp
+                                    : MouseEvent::Button::WheelDown,
+                          fingerX,
+                          fingerY,
+                          true,
+                          false);
+            }
+            else {
+                send(InputEncoder::key(steps > 0 ? InputEncoder::Key::Up
+                                                 : InputEncoder::Key::Down,
+                                       {},
+                                       modes()));
+            }
+        }
+    };
+    const auto applyTouch =
+        [&](const std::vector<TouchGesture::Action> &actions) {
+            using Kind = TouchGesture::Kind;
+            int windowHeight = 0, drawableHeight = 0;
+            SDL_GetWindowSize(window.get(), nullptr, &windowHeight);
+            SDL_GetRendererOutputSize(
+                SDL_GetRenderer(window.get()), nullptr, &drawableHeight);
+            const double rowsPerUnit =
+                windowHeight > 0 && backend.cellHeight() > 0
+                    ? double(drawableHeight) / windowHeight /
+                          backend.cellHeight()
+                    : 0;
+            for (const auto &action : actions) {
+                fingerX = int(action.x);
+                fingerY = int(action.y);
+                const auto cellHere = [&](bool clamp) {
+                    return mouseCell(
+                        *window, backend, model, fingerX, fingerY, clamp);
+                };
+                switch (action.kind) {
+                case Kind::Scroll:
+                    touchScroll(action.amount * rowsPerUnit);
+                    break;
+                case Kind::Tap:
+                    // A click for a program that has the mouse; always the
+                    // keyboard back (it may have been put away).
+                    selection.reset();
+                    if (mouseTracking()) {
+                        sendMouse(MouseEvent::Type::Press,
+                                  MouseEvent::Button::Left,
+                                  fingerX,
+                                  fingerY,
+                                  false,
+                                  false);
+                        sendMouse(MouseEvent::Type::Release,
+                                  MouseEvent::Button::Left,
+                                  fingerX,
+                                  fingerY,
+                                  true,
+                                  false);
+                    }
+                    SDL_StartTextInput();
+                    break;
+                case Kind::LongPress:
+                    // The word under the finger; dragging extends it.
+                    if (!mouseTracking()) {
+                        if (const auto cell = cellHere(false)) {
+                            selectAt(selection, model, *cell, false, 2);
+                        }
+                    }
+                    break;
+                case Kind::SelectExtend:
+                    if (selection && selection->valid(model)) {
+                        if (const auto cell = cellHere(true)) {
+                            selection->extend(model, *cell);
+                        }
+                    }
+                    break;
+                case Kind::SelectEnd:
+                    // No keys to copy with on a phone: lifting the finger
+                    // copies.
+                    if (selection && selection->valid(model)) {
+                        if (const auto text = selection->text(model)) {
+                            SDL_SetClipboardText(text->c_str());
+                        }
+                    }
+                    break;
+                case Kind::Pinch: {
+                    const int size =
+                        steppedFontSize(fontSize, int(action.amount));
+                    if (size != fontSize) {
+                        const int old = fontSize;
+                        fontSize = size;
+                        try {
+                            backend.setPixelSize(devicePixels());
+                        }
+                        catch (const std::exception &) {
+                            fontSize = old; // The old font is kept.
+                        }
+                        fit();
+                    }
+                    break;
+                }
+                }
+            }
+        };
+    // A finger on the row of extra keys presses the key it lifts from; any
+    // other finger is a gesture. True when the event was a touch.
+    const auto handleTouch = [&](const SDL_Event &event) {
+        if ((event.type == SDL_MOUSEBUTTONDOWN ||
+             event.type == SDL_MOUSEBUTTONUP) &&
+            event.button.which == SDL_TOUCH_MOUSEID) {
+            return true;
+        }
+        if (event.type == SDL_MOUSEMOTION &&
+            event.motion.which == SDL_TOUCH_MOUSEID) {
+            return true;
+        }
+        if (event.type != SDL_FINGERDOWN && event.type != SDL_FINGERMOTION &&
+            event.type != SDL_FINGERUP) {
+            return false;
+        }
+        int width = 0, height = 0;
+        SDL_GetWindowSize(window.get(), &width, &height);
+        const double x = double(event.tfinger.x) * width;
+        const double y = double(event.tfinger.y) * height;
+        const auto id = event.tfinger.fingerId;
+        const auto now = SDL_GetTicks64();
+        const auto area = areas();
+        int drawableWidth = 0, drawableHeight = 0;
+        SDL_GetRendererOutputSize(
+            SDL_GetRenderer(window.get()), &drawableWidth, &drawableHeight);
+        const double scaleX = width > 0 ? double(drawableWidth) / width : 1;
+        const double scaleY = height > 0 ? double(drawableHeight) / height : 1;
+        const bool onBar = !area.bar.empty() && y * scaleY >= area.bar.y;
+        if (event.type == SDL_FINGERDOWN && onBar && !touch.active() &&
+            !barFinger) {
+            barFinger = id;
+            return true;
+        }
+        if (barFinger && id == *barFinger) {
+            if (event.type == SDL_FINGERUP) {
+                barFinger.reset();
+                const int columns =
+                    std::max(1, area.bar.w / backend.cellWidth());
+                const auto key = Keybar::keyAt(
+                    int(x * scaleX) / backend.cellWidth(), columns);
+                if (onBar && key) {
+                    send(keybar.press(*key, modes()));
+                }
+            }
+            return true;
+        }
+        applyTouch(event.type == SDL_FINGERDOWN ? touch.down(int(id), x, y, now)
+                   : event.type == SDL_FINGERMOTION
+                       ? touch.move(int(id), x, y, now)
+                       : touch.up(int(id), now));
+        return true;
+    };
     Uint64 lastFrame = SDL_GetTicks64();
     Uint64 snapDue = 0; // when to snap the window to whole cells
     while (running) {
         skipText = false;
         fit();
+        if (const auto held = touch.tick(SDL_GetTicks64()); !held.empty()) {
+            applyTouch(held);
+        }
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
+            if (touchUi && handleTouch(event)) {
+                continue;
+            }
             if (event.type == SDL_QUIT) {
                 running = false;
+            }
+            else if (event.type == SDL_RENDER_TARGETS_RESET ||
+                     event.type == SDL_RENDER_DEVICE_RESET) {
+                // The glyph textures are gone (a phone's app was paused).
+                try {
+                    backend.setPixelSize(devicePixels());
+                }
+                catch (const std::exception &) {
+                }
             }
             else if (event.type == SDL_TEXTINPUT) {
                 const auto mod = modifiers(SDL_GetModState());
@@ -312,7 +584,8 @@ int runWindow(const char *font,
                     skipText = false;
                 }
                 else if (!mod.control) {
-                    send(InputEncoder::text(event.text.text, mod.alt));
+                    send(touchUi ? keybar.text(event.text.text)
+                                 : InputEncoder::text(event.text.text, mod.alt));
                 }
             }
             else if (event.type == SDL_MOUSEBUTTONDOWN && mouseTracking() &&
@@ -412,6 +685,8 @@ int runWindow(const char *font,
                 const bool gained =
                     event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED;
                 if (!gained) {
+                    applyTouch(touch.cancel());
+                    barFinger.reset();
                     dragging = false;
                     mouseCaptured = false;
                     heldButton = MouseEvent::Button::None;
@@ -422,8 +697,9 @@ int runWindow(const char *font,
                 }
             }
             else if (event.type == SDL_MOUSEWHEEL) {
-                double amount = event.wheel.preciseY != 0 ? event.wheel.preciseY
-                                                          : event.wheel.y;
+                double amount = event.wheel.preciseY != 0
+                                    ? double(event.wheel.preciseY)
+                                    : event.wheel.y;
                 if (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) {
                     amount = -amount;
                 }
@@ -503,14 +779,15 @@ int runWindow(const char *font,
                     send(InputEncoder::keypad(*keypadKey(key), mod, modes()));
                 }
                 else if (const auto encoded = special(key)) {
-                    send(InputEncoder::key(*encoded, mod, modes()));
+                    send(InputEncoder::key(
+                        *encoded, touchUi ? keybar.take(mod) : mod, modes()));
                 }
                 else if (mod.control && key >= 0 && key <= 127) {
                     send(InputEncoder::control(char(key), mod.alt));
                 }
             }
         }
-        if (snapDue != 0 && SDL_GetTicks64() >= snapDue) {
+        if (snapDue != 0 && SDL_GetTicks64() >= snapDue && !touchUi) {
             snapDue = 0;
             const auto flags = SDL_GetWindowFlags(window.get());
             if (!(flags &
@@ -569,8 +846,7 @@ int runWindow(const char *font,
             shown += " | " + clipboardError;
         }
         SDL_SetWindowTitle(window.get(), shown.c_str());
-        backend.render(frame);
-        backend.present();
+        draw(frame);
         // Animations run at full rate; an idle prompt only needs a blink.
         if (!link->nextDeadline()) {
             SDL_Delay(8);
@@ -585,6 +861,12 @@ int main(int argc, char **argv) {
     const char *fontOverride = nullptr;
     int fontSize = 18;
     bool smokeTest = false, tty = false, smoothCursor = true, sound = false;
+#ifdef __ANDROID__
+    bool touchUi = true;
+    fontSize = 12; // Density-independent pixels on a phone.
+#else
+    bool touchUi = false;
+#endif
     fakeos::Config pretend;
     pretend.seed =
         std::uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -650,6 +932,9 @@ int main(int argc, char **argv) {
         else if (arg == "--smoke-test") {
             smokeTest = true;
         }
+        else if (arg == "--touch") {
+            touchUi = true;
+        }
 #ifdef MATTERM_DEMO_TTY
         else if (arg == "--tty") {
             tty = true;
@@ -671,11 +956,21 @@ int main(int argc, char **argv) {
 #endif
     try {
         const auto font = applicationFontPath(fontOverride);
-        return runWindow(
-            font.c_str(), fontSize, pretend, smokeTest, smoothCursor, sound);
+        return runWindow(font.c_str(),
+                         fontSize,
+                         pretend,
+                         smokeTest,
+                         smoothCursor,
+                         sound,
+                         touchUi);
     }
     catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
+#ifdef __ANDROID__
+        // No terminal to print to on a phone.
+        SDL_ShowSimpleMessageBox(
+            SDL_MESSAGEBOX_ERROR, "matterm", error.what(), nullptr);
+#endif
         return 1;
     }
 }
