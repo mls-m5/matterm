@@ -254,6 +254,12 @@ public:
         return tabs() && !terminal_; // Between terminals: nowhere to type.
     }
 
+    bool answerQueries() const override {
+        // A chunk of output that ends at or before the replay's end is old output (the session
+        // counts a chunk before handing it on).
+        return !(state_ == State::Ssh && terminal_ && replayEnd_ > 0 && terminal_->receivedOffset() <= replayEnd_);
+    }
+
     void menu() override {
         menuOpen_ = !menuOpen_;
         if (menuOpen_) {
@@ -335,6 +341,10 @@ public:
             if (step.kind == Step::Kind::Menu) {
                 if (!menuOpen_) {
                     menu();
+                }
+                if (step.text.empty()) {
+                    frame(); // Only opened: a following --expect can wait for its rows.
+                    continue;
                 }
                 // The row whose text has step.text.
                 const auto text = textOf(*menuModel_);
@@ -556,7 +566,7 @@ private:
                 }
                 std::vector<Entry> entries;
                 for (const auto &s : list->sessions) {
-                    entries.push_back({s.id, s.name, {}, {}, s.attached});
+                    entries.push_back({s.id, s.name, {}, s.outputEnd, {}, s.attached});
                 }
                 const auto version = mtd::versionFromWelcome(welcome.build, welcome.version);
                 if (version.additive >= 5 && !entries.empty()) {
@@ -570,6 +580,7 @@ private:
 
     struct Entry {
         std::string id, name, place;
+        std::uint64_t outputEnd = 0; // What it had written when listed: where its replay ends.
         std::optional<std::uint64_t> usedAgeMs;
         bool attached = false;
     };
@@ -593,12 +604,7 @@ private:
                     for (const auto &row : d->rows) {
                         for (auto &e : entries) {
                             if (e.id == row.id) {
-                                const auto slash = row.cwd.rfind('/');
-                                e.place = !row.command.empty() && row.foregroundBusy.value_or(false)
-                                              ? row.command[0].substr(row.command[0].rfind('/') + 1)
-                                          : slash == std::string::npos || slash + 1 == row.cwd.size()
-                                              ? row.cwd
-                                              : row.cwd.substr(slash + 1);
+                                e.place = terminalLabel(row);
                                 e.usedAgeMs = row.usedAgeMs;
                             }
                         }
@@ -606,6 +612,20 @@ private:
                 }
                 listed(std::move(entries), skip, show);
             }));
+    }
+
+    // A terminal without a name of its own: the program in front and the last folder of where it
+    // is ("node · matterm"); a shell waiting for a command: only the folder.
+    static std::string terminalLabel(const mtd::SessionDetail &row) {
+        const auto slash = row.cwd.rfind('/');
+        const std::string folder = slash == std::string::npos || slash + 1 == row.cwd.size()
+                                       ? row.cwd
+                                       : row.cwd.substr(slash + 1);
+        if (row.command.empty() || !row.foregroundBusy.value_or(false)) {
+            return folder;
+        }
+        const std::string program = row.command[0].substr(row.command[0].rfind('/') + 1);
+        return folder.empty() ? program : program + " · " + folder;
     }
 
     void listed(std::vector<Entry> entries, const std::string &skip, bool show) {
@@ -622,7 +642,7 @@ private:
         }
         for (const auto &e : entries) {
             if (e.id != skip) {
-                openTerminal(e.id, 0);
+                openTerminal(e.id, 0, e.outputEnd);
                 return;
             }
         }
@@ -630,7 +650,9 @@ private:
     }
 
     // Shows terminal `id` (a new one when empty); after a lost connection, from `offset` on.
-    void openTerminal(const std::string &id, std::uint64_t offset) {
+    // `replayEnd`: where the replay of its old output ends (from the list); no answers to queries
+    // until then (answerQueries).
+    void openTerminal(const std::string &id, std::uint64_t offset, std::uint64_t replayEnd = 0) {
         const int fd = ssh_ ? ssh_->openStream() : -1;
         if (fd < 0) {
             dropTerminal();
@@ -645,6 +667,7 @@ private:
         }
         resumeOffset_ = offset;
         currentId_ = id;
+        replayEnd_ = replayEnd;
         terminal_ = std::move(fresh);
         updateMenu();
     }
@@ -715,7 +738,13 @@ private:
         case Action::Switch:
             menuOpen_ = false;
             if (choice.id != currentId_) {
-                openTerminal(choice.id, 0);
+                std::uint64_t end = 0;
+                for (const auto &e : terminals_) {
+                    if (e.id == choice.id) {
+                        end = e.outputEnd;
+                    }
+                }
+                openTerminal(choice.id, 0, end);
             }
             break;
         case Action::New:
@@ -863,6 +892,7 @@ private:
     std::unique_ptr<mobile::DaemonTerminal> terminal_;
     std::string currentId_;
     std::uint64_t resumeOffset_ = 0;
+    std::uint64_t replayEnd_ = 0;
     std::vector<std::unique_ptr<mobile::ControlCall>> calls_;
     std::vector<Entry> terminals_;
     // The side menu, drawn as a terminal of its own over the left of the screen.

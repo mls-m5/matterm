@@ -63,6 +63,12 @@ public:
     // The current link's program ended, or the link is gone.
     virtual void exited(int code) = 0;
     virtual void closed(std::string_view reason) = 0;
+    // Whether the terminal's answers to queries (cursor position, colours) go to the program now.
+    // Not while old output is replayed: its programs asked long ago, and an answer now would be
+    // typed into whatever runs there ("2R10;rgb:..." on the screen).
+    virtual bool answerQueries() const {
+        return true;
+    }
     // Keys before they reach the link (a question the host asks); true when taken.
     virtual bool input(std::string_view) {
         return false;

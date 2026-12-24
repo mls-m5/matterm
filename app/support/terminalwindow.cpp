@@ -122,7 +122,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
     TerminalLink *attached = nullptr;
     VtEvents vtEvents;
     vtEvents.reply = [&](std::string_view bytes) {
-        if (attached) {
+        if (attached && host.answerQueries()) {
             attached->sendInput(bytes);
         }
     };
