@@ -1,6 +1,7 @@
 #include "borderless.h"
 #include "clioptions.h"
 #include "fontpath.h"
+#include "windowicon.h"
 #include "render/sdlbackend.h"
 #include "settingswatch.h"
 #ifdef MATTERM_HAS_PTY
@@ -293,6 +294,7 @@ int run(const char *font, int fontSize, const char *inputPath, bool smokeTest) {
     if (!window) {
         throw std::runtime_error(SDL_GetError());
     }
+    setApplicationIcon(window.get());
     SdlBackend backend(*window, font, fontSize, smokeTest);
     auto width = [&] {
         return std::size_t(std::max(1, backend.columns(true)));

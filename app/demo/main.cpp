@@ -5,6 +5,7 @@
 #include "beeper.h"
 #include "cursorglide.h"
 #include "fontpath.h"
+#include "windowicon.h"
 #include "inputencoder.h"
 #include "keybar.h"
 #include "palette.h"
@@ -114,6 +115,7 @@ int runWindow(const char *font,
     if (!window) {
         throw std::runtime_error(SDL_GetError());
     }
+    setApplicationIcon(window.get());
     // On a phone the size is in density-independent pixels (160 per inch),
     // so the text is as big on every screen.
     double pixelRatio = 1;

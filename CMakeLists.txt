@@ -208,10 +208,25 @@ if(MATTERM_BUILD_SERVER)
 endif()
 include(cmake/BundledFont.cmake)
 if(MATTERM_BUILD_APP OR MATTERM_BUILD_DEMO)
-    add_library(matterm-appsupport app/support/fontpath.cpp)
+    add_library(matterm-appsupport app/support/fontpath.cpp app/support/windowicon.cpp)
     target_compile_features(matterm-appsupport PUBLIC cxx_std_17)
     target_include_directories(matterm-appsupport PUBLIC app/support)
     target_link_libraries(matterm-appsupport PUBLIC SDL2::SDL2)
+    # The window icon, drawn by tools/icon/matterm-icon.py (an Android app has its launcher icon).
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND AND NOT ANDROID)
+        set(_icon_header ${CMAKE_CURRENT_BINARY_DIR}/generated/matterm_icon.h)
+        add_custom_command(OUTPUT ${_icon_header}
+            COMMAND "${Python3_EXECUTABLE}" -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/icon/matterm-icon.py
+                    header 64 ${_icon_header}
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tools/icon/matterm-icon.py
+            COMMENT "Drawing the window icon")
+        target_sources(matterm-appsupport PRIVATE ${_icon_header})
+        target_include_directories(matterm-appsupport PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+        target_compile_definitions(matterm-appsupport PRIVATE MATTERM_HAS_ICON=1)
+    elseif(NOT ANDROID)
+        message(STATUS "Python 3 not found: the windows have no icon")
+    endif()
     if(MATTERM_BUNDLE_FONT)
         target_compile_definitions(matterm-appsupport PRIVATE MATTERM_HAS_BUNDLED_FONT=1)
     endif()

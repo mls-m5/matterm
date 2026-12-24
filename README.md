@@ -78,6 +78,9 @@ Settings to keep those line breaks; rectangular copies always keep their rows.
 The terminal cannot always distinguish a TUI's artificial break from a
 purposeful newline at the right edge.
 
+The windows carry matterm's icon; `tools/icon/install-desktop.sh` also puts matterm with its icon
+in the application menu and the dock (tools/icon/README.md).
+
 The **Connect to server...** palette entry lists saved SSH destinations, the
 `Host` names in `~/.ssh/config` (and the files it `Include`s; patterns such as
 `Host *` are left out) and **New host...**. A `Host` name connects with what the

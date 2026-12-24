@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The icon's tile: tools/icon/matterm-icon.py TILE. -->
+    <color name="icon_background">#1D2026</color>
+</resources>

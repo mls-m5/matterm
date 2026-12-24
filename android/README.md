@@ -57,4 +57,3 @@ Or copy the APK to the phone and open it there (Android asks to allow installing
   the terminal and the extra keys then stay above the keyboard.
 - The Back button: with the keyboard shown it hides the keyboard; without, it closes the app (SDL's
   default).
-- No icon of its own.

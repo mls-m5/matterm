@@ -1,4 +1,5 @@
 #include "ptyfrontend.h"
+#include "windowicon.h"
 #include "about.h"
 #include "autoreattach.h"
 #include "attachreplacement.h"
@@ -478,6 +479,7 @@ int runSmokeTest(const char *font,
     if (!window) {
         throw std::runtime_error(SDL_GetError());
     }
+    setApplicationIcon(window.get());
     SdlBackend backend(*window, font, fontSize, true);
     backend.setReserveScrollbarStrip(true);
     session.resize(std::clamp(backend.columns(true), 1, 65535),
@@ -679,6 +681,7 @@ int runPtyFrontend(const char *font,
     if (!window) {
         throw std::runtime_error(SDL_GetError());
     }
+    setApplicationIcon(window.get());
     SdlBackend backend(*window, font, fontSize, tabsSmoke);
     backend.setReserveScrollbarStrip(true);
 

@@ -98,7 +98,17 @@ javac -nowarn -encoding UTF-8 --release 8 -classpath "$platform" -d "$stage/clas
 # The manifest, the resources and the assets; then the code and libraries added.
 version_code=$(git -C "$root" rev-list --count HEAD 2>/dev/null || echo 1)
 version_name=$(git -C "$root" rev-parse --short=8 HEAD 2>/dev/null || echo unknown)
-"$tools/aapt2" compile --dir "$root/android/res" -o "$stage/res.zip"
+# The icon, drawn for each screen density: whole for Android 7, the letters alone for the
+# adaptive icon (android/res/mipmap-anydpi-v26) from Android 8.
+cp -r "$root/android/res" "$stage/res"
+for density in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+    mkdir -p "$stage/res/mipmap-${density%:*}"
+    python3 -I "$root/tools/icon/matterm-icon.py" png "${density#*:}" \
+        "$stage/res/mipmap-${density%:*}/ic_launcher.png"
+    python3 -I "$root/tools/icon/matterm-icon.py" foreground $(( ${density#*:} * 9 / 4 )) \
+        "$stage/res/mipmap-${density%:*}/ic_launcher_foreground.png"
+done
+"$tools/aapt2" compile --dir "$stage/res" -o "$stage/res.zip"
 "$tools/aapt2" link -o "$stage/unsigned.apk" -I "$platform" \
     --manifest "$root/android/AndroidManifest.xml" \
     --min-sdk-version $min_sdk --target-sdk-version $target_sdk \
