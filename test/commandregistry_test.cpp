@@ -2,6 +2,8 @@
 #include "commandregistry.h"
 
 #include <set>
+#include <string>
+#include <vector>
 
 using namespace frontend;
 
@@ -80,6 +82,14 @@ TEST_CASE("Registry: names, ids unique, keys come from the binding tables") {
     EXPECT_EQ(go->call->argument, 2);
     EXPECT_EQ(go->prefixKeys[0], std::string("Ctrl+B 3"));
     EXPECT_EQ(go->desktopKeys[0], std::string("Alt+3"));
+    // A command with two desktop keys lists both, in table order.
+    const auto *next = byId(all, "tab.next");
+    EXPECT(next && next->desktopKeys ==
+                       (std::vector<std::string>{"Ctrl+PgDn", "Ctrl+Tab"}));
+    const auto *previous = byId(all, "tab.previous");
+    EXPECT(previous &&
+           previous->desktopKeys ==
+               (std::vector<std::string>{"Ctrl+PgUp", "Ctrl+Shift+Tab"}));
 }
 
 TEST_CASE("Registry: every printed prefix key really runs that command") {

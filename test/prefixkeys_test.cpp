@@ -180,6 +180,14 @@ TEST_CASE("Desktop shortcuts are GNOME Terminal's, with exact modifiers") {
     EXPECT(prev && prev->call.command == Command::PreviousTab);
     EXPECT(!layout({keys::PageUp, true, true, false})); // Ctrl+Shift+PgUp is not Ctrl+PgUp
     EXPECT(!layout({keys::PageUp, false, false, false})); // plain PgUp scrolls
+    // Ctrl+Tab and Ctrl+Shift+Tab switch tabs too; plain Tab and Shift+Tab are
+    // the program's.
+    auto tabNext = layout({keys::Tab, true, false, false});
+    EXPECT(tabNext && tabNext->call.command == Command::NextTab);
+    auto tabPrev = layout({keys::Tab, true, true, false});
+    EXPECT(tabPrev && tabPrev->call.command == Command::PreviousTab);
+    EXPECT(!layout({keys::Tab, false, false, false}));
+    EXPECT(!layout({keys::Tab, false, true, false}));
     for (int d = 1; d <= 9; ++d) {
         auto s = layout({'0' + d, false, false, true});
         EXPECT(s && s->call.command == Command::SelectTab);

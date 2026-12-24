@@ -192,6 +192,10 @@ inline const std::vector<DesktopShortcut> &desktopShortcuts() {
         layout({'w', yes, yes, false}, Command::CloseTab);
         layout({keys::PageDown, yes, false, false}, Command::NextTab);
         layout({keys::PageUp, yes, false, false}, Command::PreviousTab);
+        // As in browsers; GNOME Terminal leaves Ctrl+Tab to the program, but
+        // Tab with Ctrl sends the same byte as Tab, so a program loses nothing.
+        layout({keys::Tab, yes, false, false}, Command::NextTab);
+        layout({keys::Tab, yes, yes, false}, Command::PreviousTab);
         for (int d = 1; d <= 9; ++d) layout({'0' + d, false, false, yes}, Command::SelectTab, d - 1);
         t.push_back({{'c', yes, yes, false}, DesktopAction::Copy, {}});
         t.push_back({{'v', yes, yes, false}, DesktopAction::Paste, {}});
