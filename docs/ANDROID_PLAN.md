@@ -1,6 +1,6 @@
 # An Android app: ssh and coming back after sleep (plan)
 
-Status: a plan, nothing built. Written 2026-12-24 at the owner's request ("start planning an Android app
+Status: phase 1 built (android/README.md), not yet tried on a phone. Written 2026-12-24 at the owner's request ("start planning an Android app
 that supports ssh and reconnects when the phone has been asleep"). Facts marked *to verify* were not
 checked against the libraries' documentation or a phone.
 
@@ -82,8 +82,13 @@ phases below. B only if `matterm-server` gets exposed anyway for other reasons.
 
 ### Phase 1: matterm runs on the phone (no network)
 
+Built 2026-12-24: android/README.md. The APK is made by `tools/android/build-apk.sh` with the SDK's own
+tools instead of Gradle (no Gradle or plugin downloads, works offline once SDL is fetched); Gradle can
+come later if Android Studio is wanted. The touch interface is the demo's `--touch` mode, so it runs on
+the desktop too; the row of extra keys is `src/frontend/keybar.h`.
+
 - Android build: NDK + SDL2 (+ SDL2_ttf) with the existing CMake; an APK with the bundled font.
-  Gradle wrapper around CMake, `arm64-v8a` first.
+  `arm64-v8a` first.
 - Something to show without a server: the demo (src/fakeos) as the first screen.
 - Input: the soft keyboard through `SDL_StartTextInput`, an extra-keys row (Esc, Ctrl, Alt, Tab,
   arrows, PgUp/PgDn), touch scroll and pinch zoom ported from the web client.
@@ -151,7 +156,7 @@ phases below. B only if `matterm-server` gets exposed anyway for other reasons.
 
 ## 5. What cannot be tested here
 
-The NDK (r28c) is now in the development sandbox; Java, the SDK platform and an emulator are not yet,
-and there is no phone. Each phase therefore
+The NDK (r28c), Java 17 and the SDK platform are in the development sandbox. An emulator is not: the
+sandbox has no KVM, and there is no phone. Each phase therefore
 ends with the owner trying it on the phone; the protocol and state machines get unit tests on the
 desktop as usual.

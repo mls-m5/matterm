@@ -10,7 +10,10 @@ std::string applicationFontPath(const char *explicitPath) {
     if (explicitPath && *explicitPath) {
         return explicitPath;
     }
-#ifdef MATTERM_HAS_BUNDLED_FONT
+#if defined(MATTERM_HAS_BUNDLED_FONT) && defined(__ANDROID__)
+    // In the APK's assets, which SDL_RWFromFile (under TTF_OpenFont) reads by this relative path.
+    return "fonts/JetBrainsMono-Regular.ttf";
+#elif defined(MATTERM_HAS_BUNDLED_FONT)
     std::unique_ptr<char, decltype(&SDL_free)> base(SDL_GetBasePath(),
                                                     SDL_free);
     if (!base) {
