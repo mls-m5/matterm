@@ -433,6 +433,11 @@ if(BUILD_TESTING)
     target_include_directories(keybar_test PRIVATE ${PROJECT_SOURCE_DIR}/src/frontend)
     add_test(NAME keybar COMMAND keybar_test)
 
+    add_executable(sshconfighosts_test sshconfighosts_test.cpp)
+    target_link_libraries(sshconfighosts_test PRIVATE mls_unit_test_main)
+    target_include_directories(sshconfighosts_test PRIVATE ${PROJECT_SOURCE_DIR}/src/frontend)
+    add_test(NAME ssh_config_hosts COMMAND sshconfighosts_test)
+
     add_executable(scrollviewport_test
         scrollviewport_test.cpp
     )

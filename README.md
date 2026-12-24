@@ -78,9 +78,12 @@ Settings to keep those line breaks; rectangular copies always keep their rows.
 The terminal cannot always distinguish a TUI's artificial break from a
 purposeful newline at the right edge.
 
-The **Connect to server...** palette entry lists saved SSH destinations and
-**New host...**. Enter `user@host`, then choose **Save and connect** or
-**Connect once**. A temporary local tab shows SSH startup progress and errors;
+The **Connect to server...** palette entry lists saved SSH destinations, the
+`Host` names in `~/.ssh/config` (and the files it `Include`s; patterns such as
+`Host *` are left out) and **New host...**. A `Host` name connects with what the
+configuration says for it (HostName, User, ProxyJump, keys), since matterm hands
+the name to ssh. In **New host...** enter `user@host` or such a name, then
+choose **Save and connect** or **Connect once**. A temporary local tab shows SSH startup progress and errors;
 it closes shortly after the separate window draws its first frame, but remains
 open on failure. A new independent window uses `--daemon-host`; closing it does
 not close this window or stop the remote daemon. If the remote daemon is

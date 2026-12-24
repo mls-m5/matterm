@@ -33,6 +33,7 @@
 #include "splitdecoration.h"
 #include "graphicsforward.h"
 #include "portforward.h"
+#include "sshconfighosts.h"
 #include "sshtunnel.h"
 #include "tty/utf8.h"
 #include "terminalmodel.h"
@@ -1779,20 +1780,27 @@ int runPtyFrontend(const char *font,
         }
         else if (id == "server.connect" && colon == std::string::npos) {
             std::vector<ui::PickList::Item> items;
-            for (const auto &host : settingsWatch.settings().serverHosts()) {
+            const auto saved = settingsWatch.settings().serverHosts();
+            for (const auto &host : saved) {
                 items.push_back({host,
                                  "SSH daemon in a new window",
                                  "server.connect.go:" + host});
             }
+            // ssh applies its configuration to the name (HostName, User, ProxyJump ...).
+            for (const auto &host : frontend::readSshConfigHosts()) {
+                if (std::find(saved.begin(), saved.end(), host) == saved.end()) {
+                    items.push_back({host, "Host in ~/.ssh/config", "server.connect.go:" + host});
+                }
+            }
             items.push_back({"New host...",
-                             "Enter an SSH destination",
+                             "user@host, or a Host from ~/.ssh/config",
                              "server.connect.new"});
             wv.pushLayer(std::make_unique<ui::PickList>("Connect to server",
                                                         std::move(items)));
         }
         else if (id == "server.connect.new" && colon == std::string::npos) {
             wv.pushLayer(std::make_unique<ui::TextPrompt>(
-                "SSH host (user@host)", "", "server.connect.new:", false, 128));
+                "SSH host (user@host or a Host from ~/.ssh/config)", "", "server.connect.new:", false, 128));
         }
         else if (id == "server.connect.new") {
             if (!safeSshHost(argument)) {
