@@ -3845,7 +3845,8 @@ int runPtyFrontend(const char *font,
                     dragging = false;
                     mouseCaptured = false;
                     heldButton = MouseEvent::Button::None;
-                    wv.cancelDrag(); // A tab held in the strip: its release will not come.
+                    // A tab held in the strip: its release will not come.
+                    wv.cancelDrag();
                 }
                 if (auto *pane = workspace.focusedPane()) {
                     send(*pane, InputEncoder::focus(gained, pane->v.modes()));
@@ -4441,8 +4442,10 @@ int runPtyFrontend(const char *font,
             extra = extra * 31 + (d.plan->shared ? 1u : 0u);
         }
         for (const PixelRect &r : {plan.dropPane, plan.dropInsert}) {
-            extra = extra * 31 + std::uint64_t(std::uint32_t(r.x)) * 65537 + std::uint64_t(std::uint32_t(r.y));
-            extra = extra * 31 + std::uint64_t(std::uint32_t(r.w)) * 65537 + std::uint64_t(std::uint32_t(r.h));
+            extra = extra * 31 + std::uint64_t(std::uint32_t(r.x)) * 65537 +
+                    std::uint64_t(std::uint32_t(r.y));
+            extra = extra * 31 + std::uint64_t(std::uint32_t(r.w)) * 65537 +
+                    std::uint64_t(std::uint32_t(r.h));
         }
         {
             int w = 0, h = 0;
@@ -4524,10 +4527,12 @@ int runPtyFrontend(const char *font,
             }
             for (const auto &edge : decoration.outer)
                 paintDecoration(edge, splitEdgeColor(stripPalette));
-            // A tab being dragged: the frame of the pane it would replace, or the bar
-            // where it would go in the strip.
+            // A tab being dragged: the frame of the pane it would replace, or
+            // the bar where it would go in the strip.
             for (const auto &mark : frontend::dragMarkRects(plan))
-                paintDecoration(mark.rect, mark.light ? stripPalette.foreground : stripPalette.background);
+                paintDecoration(mark.rect,
+                                mark.light ? stripPalette.foreground
+                                           : stripPalette.background);
             for (std::size_t i = 0; i < layerFrames.size(); ++i) {
                 const auto &layer = plan.layers[i];
                 backend.render(layerFrames[i], PaneArea{{layer.rect.x + ox, layer.rect.y, layer.rect.w, layer.rect.h}, {}});
