@@ -3,35 +3,43 @@
 # Gradle: CMake with the NDK for the native code, javac and d8 for SDL's Java activity, aapt2
 # for the manifest and the assets, then zipalign and apksigner.
 #   tools/android/build-apk.sh [--abi ABI]... [--build DIR] [--release] [--crypto NAME]
-#                              [--bundle-from DIR | --no-bundle]
+#                              [--bundle-from DIR | --no-bundle] [--unsigned | --keystore FILE]
 #   --abi ABI          arm64-v8a (the default; phones), x86_64 (an emulator); may be repeated
 #   --build DIR        the build folder (default: build-android)
 #   --release          an optimized build without debug info (default: RelWithDebInfo, stripped)
 #   --crypto NAME      libssh's crypto: mbedtls (default, small) or openssl
-#   --bundle-from DIR  the static Linux x86_64 matmux and matterm-daemon the app installs on a
-#                      computer without them (default: build, this checkout's desktop build)
-#   --no-bundle        none: the app then only uses a matmux that is there already
+#   --bundle-from DIR  where the static Linux x86_64 matmux and matterm-daemon the app installs on a
+#                      computer without them are (default: built here from this checkout, in
+#                      BUILD/linux-x86_64: needs g++, libsodium-dev and libc6-dev on x86_64 Linux)
+#   --no-bundle        none: the app then downloads them from the GitHub release of its version
+#   --unsigned         no signature (F-Droid signs): BUILD/matterm-unsigned.apk
+#   --keystore FILE    sign with this keystore (MATTERM_KEYSTORE_PASSWORD, MATTERM_KEY_ALIAS;
+#                      default: ~/.android/debug.keystore, made when missing)
 # Needs: ANDROID_HOME (or ~/Android/Sdk) with platforms;android-35, build-tools;35.0.0 and an
 # NDK (ANDROID_NDK_HOME, else the newest in $ANDROID_HOME/ndk); a JDK 17 (javac, keytool);
-# cmake; python3; for --crypto openssl also perl and make. Downloads the pinned source releases
-# of SDL2, SDL2_ttf, libssh and the crypto library once.
-# Signs with ~/.android/debug.keystore (made when missing), so a newer APK installs over an older.
+# cmake; python3; the submodules in lib/android; for --crypto openssl also perl, make and curl.
+# The version is VERSION's (android/AndroidManifest.xml must say the same, for F-Droid).
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 build=$root/build-android
 abis=
 config=RelWithDebInfo
 crypto=mbedtls
-bundle_from=$root/build
+bundle_from=
+bundle=build
+signing=debug
+keystore=$HOME/.android/debug.keystore
 while [ $# -gt 0 ]; do
     case "$1" in
         --abi) abis="$abis ${2:?--abi needs an ABI}"; shift 2 ;;
         --build) build=${2:?--build needs a directory}; shift 2 ;;
         --release) config=Release; shift ;;
         --crypto) crypto=${2:?--crypto needs mbedtls or openssl}; shift 2 ;;
-        --bundle-from) bundle_from=${2:?--bundle-from needs a directory}; shift 2 ;;
-        --no-bundle) bundle_from=; shift ;;
-        -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+        --bundle-from) bundle_from=${2:?--bundle-from needs a directory}; bundle=from; shift 2 ;;
+        --no-bundle) bundle=none; shift ;;
+        --unsigned) signing=none; shift ;;
+        --keystore) keystore=${2:?--keystore needs a file}; signing=release; shift 2 ;;
+        -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1 (try --help)" >&2; exit 2 ;;
     esac
 done
@@ -103,6 +111,7 @@ for abi in $abis; do
         rm -rf "$png.build"
     fi
     cmake -S "$root/android" -B "$out" -DCMAKE_BUILD_TYPE=$config -DMATTERM_LIBSSH_PREFIX="$ssh" \
+        -DMATTERM_RELEASE="$(tr -d ' \n' < "$root/VERSION")" \
         -DMATTERM_PNG_PREFIX="$png" \
         -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
         -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-$min_sdk \
@@ -122,7 +131,15 @@ done
 
 # What the app installs on a computer without matmux (src/mobile/remotescript.h): the static
 # Linux x86_64 programs under versioned names, as tools/update-local.sh names them.
-if [ -n "$bundle_from" ]; then
+if [ "$bundle" = build ]; then
+    # From this checkout: the two programs only, static (as --daemon-install copies them).
+    bundle_from=$build/linux-x86_64
+    cmake -S "$root" -B "$bundle_from" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+        -DMATTERM_BUILD_APP=OFF -DMATTERM_BUILD_DEMO=OFF -DMATTERM_BUILD_RENDERER=OFF \
+        -DMATTERM_BUILD_MATTRIX=OFF -DMATTERM_BUILD_CHATD=OFF -DMATTERM_BUILD_SERVER=ON \
+        -DMATTERM_STATIC_DAEMON=ON >/dev/null
+fi
+if [ "$bundle" != none ]; then
     if [ -f "$bundle_from/CMakeCache.txt" ]; then
         # A build folder: the programs as of this checkout.
         cmake --build "$bundle_from" --target matmux matterm-daemon -j"$(nproc 2>/dev/null || echo 4)" >/dev/null
@@ -163,8 +180,17 @@ javac -nowarn -encoding UTF-8 --release 8 -classpath "$platform" -d "$stage/clas
     $(find "$stage/classes" -name '*.class')
 
 # The manifest, the resources and the assets; then the code and libraries added.
-version_code=$(git -C "$root" rev-list --count HEAD 2>/dev/null || echo 1)
-version_name=$(git -C "$root" rev-parse --short=8 HEAD 2>/dev/null || echo unknown)
+# VERSION (major.minor.patch) and its code major*10000 + minor*100 + patch, which the manifest
+# says too (F-Droid reads them there).
+version_name=$(tr -d ' \n' < "$root/VERSION")
+case "$version_name" in
+    [0-9]*.[0-9]*.[0-9]*) ;;
+    *) echo "VERSION: not major.minor.patch: $version_name" >&2; exit 1 ;;
+esac
+version_code=$(echo "$version_name" | awk -F. '{ print $1 * 10000 + $2 * 100 + $3 }')
+grep -q "android:versionName=\"$version_name\"" "$root/android/AndroidManifest.xml" &&
+    grep -q "android:versionCode=\"$version_code\"" "$root/android/AndroidManifest.xml" ||
+    { echo "android/AndroidManifest.xml: versionName must be $version_name and versionCode $version_code (tools/release.sh)" >&2; exit 1; }
 # The icon, drawn for each screen density: whole for Android 7, the letters alone for the
 # adaptive icon (android/res/mipmap-anydpi-v26) from Android 8.
 cp -r "$root/android/res" "$stage/res"
@@ -192,14 +218,27 @@ with zipfile.ZipFile(os.path.join(stage, "unsigned.apk"), "a", zipfile.ZIP_DEFLA
             apk.write(path, os.path.relpath(path, stage))
 EOF
 
-keystore=$HOME/.android/debug.keystore
-if [ ! -f "$keystore" ]; then
-    mkdir -p "$HOME/.android"
-    keytool -genkeypair -keystore "$keystore" -storepass android -keypass android \
-        -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-        -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
-fi
 "$tools/zipalign" -f -p 4 "$stage/unsigned.apk" "$stage/aligned.apk"
-"$tools/apksigner" sign --ks "$keystore" --ks-pass pass:android --key-pass pass:android \
-    --out "$build/matterm.apk" "$stage/aligned.apk"
+case "$signing" in
+none)
+    cp "$stage/aligned.apk" "$build/matterm-unsigned.apk"
+    echo "$build/matterm-unsigned.apk ($version_name, unsigned)"
+    exit 0
+    ;;
+debug)
+    if [ ! -f "$keystore" ]; then
+        mkdir -p "$HOME/.android"
+        keytool -genkeypair -keystore "$keystore" -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+    fi
+    "$tools/apksigner" sign --ks "$keystore" --ks-pass pass:android --key-pass pass:android \
+        --out "$build/matterm.apk" "$stage/aligned.apk"
+    ;;
+release)
+    : "${MATTERM_KEYSTORE_PASSWORD:?the keystore's password}"
+    "$tools/apksigner" sign --ks "$keystore" --ks-pass env:MATTERM_KEYSTORE_PASSWORD \
+        --ks-key-alias "${MATTERM_KEY_ALIAS:-matterm}" --out "$build/matterm.apk" "$stage/aligned.apk"
+    ;;
+esac
 echo "$build/matterm.apk ($version_name, $(du -h "$build/matterm.apk" | cut -f1); install: adb install -r $build/matterm.apk)"

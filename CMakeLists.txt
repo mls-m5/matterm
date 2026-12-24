@@ -295,6 +295,11 @@ if(MATTERM_BUILD_DEMO AND NOT EMSCRIPTEN)
             add_executable(matterm-mobile app/mobile/main.cpp)
         endif()
         target_link_libraries(matterm-mobile PRIVATE matterm-mobile-core matterm-terminalwindow matterm::fakeos)
+        # The release (VERSION): which GitHub release the app downloads matmux from, when it has none.
+        if(NOT MATTERM_RELEASE)
+            file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" MATTERM_RELEASE LIMIT_COUNT 1)
+        endif()
+        target_compile_definitions(matterm-mobile PRIVATE "MATTERM_RELEASE=\"${MATTERM_RELEASE}\"")
         if(TARGET ptylink)
             # `p`: a shell on the phone (or this computer) itself.
             target_link_libraries(matterm-mobile PRIVATE matterm::ptylink)

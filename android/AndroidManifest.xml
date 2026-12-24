@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- tools/android/build-apk.sh sets the version and the SDK levels. -->
+<!-- The version is VERSION's (tools/release.sh writes both; the code is
+     major*10000 + minor*100 + patch); tools/android/build-apk.sh sets the SDK levels. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="io.github.mls_m5.matterm">
+    package="io.github.mls_m5.matterm"
+    android:versionCode="100"
+    android:versionName="0.1.0">
 
     <!-- ssh to the computers. -->
     <uses-permission android:name="android.permission.INTERNET" />
