@@ -102,13 +102,15 @@ ssh (listing, attaching, typing), ports forwarded both ways, and a computer that
 `tools/android/build-apk.sh` builds `build-android/matterm.apk` with the SDK's own tools (no Gradle,
 no Android Studio):
 
-- CMake with the NDK for the C++: android/CMakeLists.txt builds SDL2 and SDL2_ttf from their pinned
-  source releases, `tools/android/build-ssh.sh` builds libssh with its crypto library;
+- CMake with the NDK for the C++: android/CMakeLists.txt builds SDL2 and SDL2_ttf, `tools/android/build-ssh.sh`
+  libssh with its crypto library, all from git submodules in lib/android at pinned releases
+  (`git submodule update --init --recursive lib/android` fetches them once; the build downloads
+  nothing, as F-Droid wants);
 - javac and d8 for SDL's Java activity and `MattermActivity`;
 - aapt2 for the manifest, the icon and the assets (the font, the licenses, the programs to install);
 - zipalign and apksigner.
 
-The sources are downloaded once and checked against their SHA-256.
+Only `--crypto openssl` downloads a source (OpenSSL, checked against its SHA-256).
 
 It needs:
 

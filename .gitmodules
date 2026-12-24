@@ -3,7 +3,27 @@
 	url = https://github.com/mls-m5/mls-unit-test
 [submodule "matperf"]
 	path = lib/matperf
-	url = git@github.com:mls-m5/matperf.git
+	url = https://github.com/mls-m5/matperf.git
 [submodule "lib/fast-json"]
 	path = lib/fast-json
-	url = git@github.com:mls-m5/fast-json.git
+	url = https://github.com/mls-m5/fast-json.git
+[submodule "lib/android/SDL"]
+	path = lib/android/SDL
+	url = https://github.com/libsdl-org/SDL.git
+	shallow = true
+[submodule "lib/android/SDL_ttf"]
+	path = lib/android/SDL_ttf
+	url = https://github.com/libsdl-org/SDL_ttf.git
+	shallow = true
+[submodule "lib/android/libssh"]
+	path = lib/android/libssh
+	url = https://git.libssh.org/projects/libssh.git
+	shallow = true
+[submodule "lib/android/mbedtls"]
+	path = lib/android/mbedtls
+	url = https://github.com/Mbed-TLS/mbedtls.git
+	shallow = true
+[submodule "lib/android/libpng"]
+	path = lib/android/libpng
+	url = https://github.com/pnggroup/libpng.git
+	shallow = true

@@ -49,47 +49,37 @@ done
 min_sdk=24
 target_sdk=35
 
-# Pinned sources, checked against their SHA-256.
+# The sources: git submodules in lib/android at pinned releases (SDL2 2.30.9, SDL2_ttf 2.22.0 with
+# its FreeType, libssh 0.11.1, mbedTLS 3.6.2, libpng 1.6.44), so that nothing is downloaded while
+# building (F-Droid builds offline). Only --crypto openssl downloads its source (checked by SHA-256).
+src=$root/lib/android
+for need in SDL/CMakeLists.txt SDL_ttf/external/freetype/CMakeLists.txt libssh/CMakeLists.txt \
+            mbedtls/framework/CMakeLists.txt libpng/CMakeLists.txt; do
+    [ -f "$src/$need" ] || { echo "missing $src/$need: git submodule update --init --recursive lib/android" >&2; exit 1; }
+done
+sdl=$src/SDL
+ttf=$src/SDL_ttf
 deps=$build/_deps
 mkdir -p "$deps"
-fetch() { # name url sha256 (the archive unpacks into a folder called name)
-    if [ ! -d "$deps/$1" ]; then
-        archive=$deps/$(basename "$2")
-        if [ ! -f "$archive" ] || ! echo "$3  $archive" | sha256sum -c --status; then
-            echo "downloading $1"
-            curl -sSLf -o "$archive.download" "$2"
-            echo "$3  $archive.download" | sha256sum -c --status ||
-                { rm -f "$archive.download"; echo "checksum mismatch: $2" >&2; exit 1; }
+if [ "$crypto" = openssl ]; then
+    if [ ! -d "$deps/openssl-3.0.15" ]; then
+        archive=$deps/openssl-3.0.15.tar.gz
+        sum=23c666d0edf20f14249b3d8f0368acaee9ab585b09e1de82107c66e1f3ec9533
+        if [ ! -f "$archive" ] || ! echo "$sum  $archive" | sha256sum -c --status; then
+            echo "downloading openssl-3.0.15"
+            curl -sSLf -o "$archive.download" \
+                https://github.com/openssl/openssl/releases/download/openssl-3.0.15/openssl-3.0.15.tar.gz
+            echo "$sum  $archive.download" | sha256sum -c --status ||
+                { rm -f "$archive.download"; echo "checksum mismatch: openssl" >&2; exit 1; }
             mv "$archive.download" "$archive"
         fi
-        rm -rf "$deps/$1.unpack"
-        mkdir "$deps/$1.unpack"
-        tar xf "$archive" -C "$deps/$1.unpack"
-        mv "$deps/$1.unpack/$1" "$deps/$1"
-        rmdir "$deps/$1.unpack"
+        tar xf "$archive" -C "$deps"
     fi
-}
-fetch SDL2-2.30.9 \
-    https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz \
-    24b574f71c87a763f50704bbb630cbe38298d544a1f890f099a4696b1d6beba4
-fetch SDL2_ttf-2.22.0 \
-    https://github.com/libsdl-org/SDL_ttf/releases/download/release-2.22.0/SDL2_ttf-2.22.0.tar.gz \
-    d48cbd1ce475b9e178206bf3b72d56b66d84d44f64ac05803328396234d67723
-# libpng: FreeType reads the phone's colour emoji with it (they are PNG pictures).
-fetch libpng-1.6.44 https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.44.tar.gz \
-    0ef5b633d0c65f780c4fced27ff832998e71478c13b45dfb6e94f23a82f64f7c
-fetch libssh-0.11.1 https://www.libssh.org/files/0.11/libssh-0.11.1.tar.xz \
-    14b7dcc72e91e08151c58b981a7b570ab2663f630e7d2837645d5a9c612c1b79
-case "$crypto" in
-    mbedtls) fetch mbedtls-3.6.2 \
-        https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.2/mbedtls-3.6.2.tar.bz2 \
-        8b54fb9bcf4d5a7078028e0520acddefb7900b3e66fec7f7175bb5b7d85ccdca ;;
-    openssl) fetch openssl-3.0.15 \
-        https://github.com/openssl/openssl/releases/download/openssl-3.0.15/openssl-3.0.15.tar.gz \
-        23c666d0edf20f14249b3d8f0368acaee9ab585b09e1de82107c66e1f3ec9533 ;;
-    *) echo "--crypto: mbedtls or openssl, not $crypto" >&2; exit 2 ;;
-esac
-sdl=$deps/SDL2-2.30.9
+    export OPENSSL_SOURCE=$deps/openssl-3.0.15
+elif [ "$crypto" != mbedtls ]; then
+    echo "--crypto: mbedtls or openssl, not $crypto" >&2
+    exit 2
+fi
 
 # Native code, per ABI.
 stage=$build/apk
@@ -99,11 +89,11 @@ strip=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip
 for abi in $abis; do
     out=$build/$abi
     ssh=$build/$abi-ssh-$crypto
-    "$root/tools/android/build-ssh.sh" "$ndk" "$abi" "$min_sdk" "$deps" "$ssh" "$crypto"
+    "$root/tools/android/build-ssh.sh" "$ndk" "$abi" "$min_sdk" "$ssh" "$crypto"
     png=$build/$abi-png
     if [ ! -f "$png/lib/libpng16.a" ]; then
         rm -rf "$png.build"
-        cmake -S "$deps/libpng-1.6.44" -B "$png.build" -DCMAKE_BUILD_TYPE=Release \
+        cmake -S "$src/libpng" -B "$png.build" -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-$min_sdk -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
             -DPNG_SHARED=OFF -DPNG_STATIC=ON -DPNG_TESTS=OFF -DPNG_TOOLS=OFF \
@@ -116,7 +106,7 @@ for abi in $abis; do
         -DMATTERM_PNG_PREFIX="$png" \
         -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
         -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-$min_sdk \
-        -DMATTERM_SDL2_SOURCE="$sdl" -DMATTERM_SDL2_TTF_SOURCE="$deps/SDL2_ttf-2.22.0" \
+        -DMATTERM_SDL2_SOURCE="$sdl" -DMATTERM_SDL2_TTF_SOURCE="$ttf" \
         >/dev/null
     cmake --build "$out" --target SDL2 matterm-mobile -j"$(nproc 2>/dev/null || echo 4)"
     mkdir -p "$stage/lib/$abi"
@@ -154,12 +144,12 @@ fi
 # The licenses of what the APK carries.
 mkdir -p "$stage/assets/licenses"
 cp "$sdl/LICENSE.txt" "$stage/assets/licenses/SDL2.txt"
-cp "$deps/SDL2_ttf-2.22.0/LICENSE.txt" "$stage/assets/licenses/SDL2_ttf.txt"
-cp "$deps/SDL2_ttf-2.22.0/external/freetype/docs/FTL.TXT" "$stage/assets/licenses/FreeType.txt"
-cp "$deps/libssh-0.11.1/COPYING" "$stage/assets/licenses/libssh.txt"
-cp "$deps/libpng-1.6.44/LICENSE" "$stage/assets/licenses/libpng.txt"
+cp "$ttf/LICENSE.txt" "$stage/assets/licenses/SDL2_ttf.txt"
+cp "$ttf/external/freetype/docs/FTL.TXT" "$stage/assets/licenses/FreeType.txt"
+cp "$src/libssh/COPYING" "$stage/assets/licenses/libssh.txt"
+cp "$src/libpng/LICENSE" "$stage/assets/licenses/libpng.txt"
 case "$crypto" in
-    mbedtls) cp "$deps/mbedtls-3.6.2/LICENSE" "$stage/assets/licenses/mbedtls.txt" ;;
+    mbedtls) cp "$src/mbedtls/LICENSE" "$stage/assets/licenses/mbedtls.txt" ;;
     openssl) cp "$deps/openssl-3.0.15/LICENSE.txt" "$stage/assets/licenses/openssl.txt" ;;
 esac
 

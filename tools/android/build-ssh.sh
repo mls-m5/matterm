@@ -2,14 +2,19 @@
 # Builds libssh for one Android ABI into PREFIX (android/README.md "ssh"): libssh.so (LGPL-2.1: a
 # library of its own in the APK, so it can be replaced) with its crypto linked in. Called by
 # tools/android/build-apk.sh; does nothing when PREFIX already has the result.
-#   tools/android/build-ssh.sh NDK ABI MIN_SDK SOURCES PREFIX CRYPTO
+#   tools/android/build-ssh.sh NDK ABI MIN_SDK PREFIX CRYPTO
 #   CRYPTO   mbedtls (default in build-apk.sh: small) or openssl (OpenSSL 3, as on the desktop)
-#   SOURCES  where the pinned source releases are unpacked (build-apk.sh fetches them)
+# The sources: the submodules lib/android/libssh and lib/android/mbedtls (LIBSSH_SOURCE and
+# MBEDTLS_SOURCE say otherwise), and for openssl OPENSSL_SOURCE (build-apk.sh fetches it).
 set -eu
-ndk=$1 abi=$2 min_sdk=$3 sources=$4 prefix=$5 crypto=$6
+ndk=$1 abi=$2 min_sdk=$3 prefix=$4 crypto=$5
+root=$(cd "$(dirname "$0")/../.." && pwd)
+libssh_source=${LIBSSH_SOURCE:-$root/lib/android/libssh}
+mbedtls_source=${MBEDTLS_SOURCE:-$root/lib/android/mbedtls}
+openssl_source=${OPENSSL_SOURCE:-}
 # What a finished build is: the crypto and this script's recipe version (2: mbedTLS with threads;
-# 3: libssh reads OpenSSH 10's version).
-done_mark="$crypto 3"
+# 3: libssh reads OpenSSH 10's version; 4: from the submodules).
+done_mark="$crypto 4"
 [ -f "$prefix/lib/libssh.so" ] && [ "$(cat "$prefix/crypto" 2>/dev/null)" = "$done_mark" ] && exit 0
 rm -rf "$prefix"
 mkdir -p "$prefix"
@@ -26,7 +31,7 @@ mbedtls)
     # libssh needs mbedTLS with threads (its init fails without, and nothing is seeded: the first
     # random number then crashes). In the configuration header, so that libssh sees it too.
     mkdir -p "$work"
-    cp -r "$sources/mbedtls-3.6.2" "$work/mbedtls-source"
+    cp -r "$mbedtls_source" "$work/mbedtls-source"
     for option in MBEDTLS_THREADING_C MBEDTLS_THREADING_PTHREAD; do
         python3 -I "$work/mbedtls-source/scripts/config.py" \
             -f "$work/mbedtls-source/include/mbedtls/mbedtls_config.h" set "$option"
@@ -49,7 +54,8 @@ openssl)
         *) echo "no OpenSSL target for $abi" >&2; exit 1 ;;
     esac
     mkdir -p "$work"
-    cp -r "$sources/openssl-3.0.15" "$work/openssl"
+    [ -d "$openssl_source" ] || { echo "OPENSSL_SOURCE: no OpenSSL source" >&2; exit 1; }
+    cp -r "$openssl_source" "$work/openssl"
     (cd "$work/openssl" &&
         ANDROID_NDK_ROOT=$ndk PATH=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH \
             ./Configure "$target" -D__ANDROID_API__="$min_sdk" no-shared no-tests \
@@ -66,7 +72,7 @@ openssl)
 esac
 
 # libssh from a copy with one fix: OpenSSH 10 is OpenSSH (tools/android/libssh-openssh10.py).
-cp -r "$sources/libssh-0.11.1" "$work/libssh-source"
+cp -r "$libssh_source" "$work/libssh-source"
 python3 -I "$(dirname "$0")/libssh-openssh10.py" "$work/libssh-source"
 
 # libssh: a client only. No GSSAPI, zlib, server, SFTP, examples or running commands from its
