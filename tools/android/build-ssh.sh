@@ -7,8 +7,9 @@
 #   SOURCES  where the pinned source releases are unpacked (build-apk.sh fetches them)
 set -eu
 ndk=$1 abi=$2 min_sdk=$3 sources=$4 prefix=$5 crypto=$6
-# What a finished build is: the crypto and this script's recipe version (2: mbedTLS with threads).
-done_mark="$crypto 2"
+# What a finished build is: the crypto and this script's recipe version (2: mbedTLS with threads;
+# 3: libssh reads OpenSSH 10's version).
+done_mark="$crypto 3"
 [ -f "$prefix/lib/libssh.so" ] && [ "$(cat "$prefix/crypto" 2>/dev/null)" = "$done_mark" ] && exit 0
 rm -rf "$prefix"
 mkdir -p "$prefix"
@@ -64,10 +65,14 @@ openssl)
     ;;
 esac
 
+# libssh from a copy with one fix: OpenSSH 10 is OpenSSH (tools/android/libssh-openssh10.py).
+cp -r "$sources/libssh-0.11.1" "$work/libssh-source"
+python3 -I "$(dirname "$0")/libssh-openssh10.py" "$work/libssh-source"
+
 # libssh: a client only. No GSSAPI, zlib, server, SFTP, examples or running commands from its
 # configuration; ProxyJump works in-process. Android's C library lacks the old name S_IWRITE.
 # shellcheck disable=SC2086
-cmake -S "$sources/libssh-0.11.1" -B "$work/libssh" $toolchain $with -DCMAKE_C_FLAGS=-DS_IWRITE=S_IWUSR \
+cmake -S "$work/libssh-source" -B "$work/libssh" $toolchain $with -DCMAKE_C_FLAGS=-DS_IWRITE=S_IWUSR \
     -DBUILD_SHARED_LIBS=ON -DWITH_GSSAPI=OFF -DWITH_ZLIB=OFF -DWITH_SERVER=OFF -DWITH_SFTP=OFF \
     -DWITH_EXAMPLES=OFF -DWITH_PCAP=OFF -DWITH_NACL=OFF -DWITH_SYMBOL_VERSIONING=OFF \
     -DWITH_EXEC=OFF -DUNIT_TESTING=OFF -DCLIENT_TESTING=OFF -DWITH_DEBUG_CALLTRACE=OFF >/dev/null

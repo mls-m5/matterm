@@ -8,6 +8,7 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <unistd.h>
 #include <cstdio>
 #include <string>
@@ -136,8 +137,20 @@ TEST_CASE("Authorizing a key adds it once") {
     sh("rm -rf " + home, out);
 }
 
-TEST_CASE("matmux is started with --last through sh") {
-    EXPECT_EQ(matmuxCommand("/h/bin/matmux"), std::string("sh -c 'exec '\\''/h/bin/matmux'\\'' --last'"));
+TEST_CASE("matmux is started with --last when it knows it, else plainly") {
+    const std::string dir = scratch("mobile-matmux");
+    std::filesystem::create_directories(dir);
+    // A new matmux names --last in its help; an old one does not. Both print what they got.
+    std::ofstream(dir + "/new") << "#!/bin/sh\ncase \"$1\" in --help) echo 'usage: --last';; *) echo \"args:$*\";; esac\n";
+    std::ofstream(dir + "/old") << "#!/bin/sh\ncase \"$1\" in --help) echo 'usage';; *) echo \"args:$*\";; esac\n";
+    std::string out;
+    sh("chmod +x " + dir + "/new " + dir + "/old", out);
+    EXPECT_EQ(sh(matmuxCommand(dir + "/new"), out), 0);
+    EXPECT_EQ(out, std::string("args:--last\n"));
+    out.clear();
+    EXPECT_EQ(sh(matmuxCommand(dir + "/old"), out), 0);
+    EXPECT_EQ(out, std::string("args:\n"));
+    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("Computers survive the file, bad lines are skipped") {

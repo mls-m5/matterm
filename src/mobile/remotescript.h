@@ -101,9 +101,11 @@ inline bool safeFileName(std::string_view name) {
 }
 
 // What the PTY runs: matmux at `path`, opening the most recently used terminal (a new one when
-// there is none). `exec` so that the channel's exit status is matmux's.
+// there is none); a matmux older than --last shows its list instead. `exec` so that the channel's
+// exit status is matmux's.
 inline std::string matmuxCommand(std::string_view path) {
-    return viaSh("exec " + shellQuote(path) + " --last");
+    const std::string m = shellQuote(path);
+    return viaSh("if " + m + " --help 2>&1 | grep -q -e --last; then exec " + m + " --last; fi; exec " + m);
 }
 
 // Starts the daemon beside `matmux` (else the one on PATH) unless one runs, an older one giving it

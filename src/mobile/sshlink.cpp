@@ -430,6 +430,10 @@ private:
                     ::poll(waits, 2, 15);
                 }
             }
+            for (const auto &b : bridges) { // Still open at the end: count them too.
+                sent += b.sent;
+                received += b.received;
+            }
             const std::string end = "The tunnel through the jump host ended: " + (*stop ? std::string("closed") : why) +
                                     " (" + std::to_string(sent) + " bytes in, " + std::to_string(received) +
                                     " out).";
