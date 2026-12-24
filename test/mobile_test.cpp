@@ -118,6 +118,32 @@ TEST_CASE("The install script writes the versioned file and points the stable na
     sh("rm -rf " + home, out);
 }
 
+TEST_CASE("The download script fetches a release, checks its sums and installs it as versioned names") {
+    const std::string dir = scratch("mobile-download");
+    std::filesystem::create_directories(dir + "/release/v0.1.0");
+    std::filesystem::create_directories(dir + "/home");
+    for (const std::string p : {"matmux", "matterm-daemon"}) {
+        std::ofstream(dir + "/release/v0.1.0/" + p + "-linux-x86_64")
+            << "#!/bin/sh\necho '" << p << " 1.3.7+abcd1234'\n";
+    }
+    std::string out;
+    sh("cd " + dir + "/release/v0.1.0 && sha256sum matmux-linux-x86_64 matterm-daemon-linux-x86_64 > SHA256SUMS", out);
+    const std::string base = "file://" + dir + "/release";
+    out.clear();
+    EXPECT_EQ(sh("HOME=" + dir + "/home " + viaSh(downloadScript(base, "0.1.0")), out), 0);
+    EXPECT(out.find("installed") != std::string::npos);
+    const std::string bin = dir + "/home/.local/share/matterm/bin";
+    EXPECT(std::filesystem::is_symlink(bin + "/matmux") && std::filesystem::exists(bin + "/matmux-1.3.7-abcd1234"));
+    EXPECT(std::filesystem::exists(bin + "/matterm-daemon-1.3.7-abcd1234"));
+    // A program that does not match the sums is not installed.
+    std::ofstream(dir + "/release/v0.1.0/matmux-linux-x86_64") << "#!/bin/sh\necho 'matmux 9.9.9+deadbeef'\n";
+    out.clear();
+    EXPECT(sh("HOME=" + dir + "/home " + viaSh(downloadScript(base, "0.1.0")), out) != 0);
+    EXPECT(out.find("do not match") != std::string::npos);
+    EXPECT(!std::filesystem::exists(bin + "/matmux-9.9.9-deadbeef"));
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("Only plain file names are installed") {
     EXPECT(safeFileName("matmux-1.3.7-abcd1234"));
     EXPECT(!safeFileName("../x"));

@@ -601,6 +601,12 @@ private:
         setup.knownHosts = path("known_hosts");
         const std::string bundle = bundle_;
         setup.bundle = [bundle] { return loadBundle(bundle); };
+#ifdef MATTERM_RELEASE
+        setup.release = MATTERM_RELEASE; // Downloaded onto the computer when there is no bundle.
+#endif
+        if (const char *base = std::getenv("MATTERM_RELEASE_BASE")) {
+            setup.releaseBase = base; // Tests: another place than GitHub.
+        }
         ssh_ = std::make_unique<mobile::SshLink>(std::move(setup), screen_->columns(), screen_->rows());
         ssh_->onStatus = [this](const std::string &text) { say(text); };
         ssh_->onQuestion = [this](const mobile::SshLink::Question &question) {

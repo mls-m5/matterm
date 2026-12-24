@@ -275,6 +275,29 @@ int main(int argc, char **argv) {
         s.link.sendInput("\x02" "d"); // Ctrl+B d: matmux detaches and ends.
         check(s.until([&] { return s.exited.has_value(); }), "4. Ctrl+B d ends matmux, not as lost");
     }
+    {
+        // No copy in the app: the computer downloads the release (here a folder of the same
+        // programs, through file:// as curl reads it), checked by its SHA256SUMS.
+        const auto release = work / "release/v0.1.0";
+        fs::create_directories(release);
+        fs::copy_file(work / "bundle/matmux", release / "matmux-linux-x86_64");
+        fs::copy_file(work / "bundle/matterm-daemon", release / "matterm-daemon-linux-x86_64");
+        std::system(("cd '" + release.string() +
+                     "' && sha256sum matmux-linux-x86_64 matterm-daemon-linux-x86_64 > SHA256SUMS")
+                        .c_str());
+        fs::remove_all(work / "home/.local/share/matterm/bin");
+        auto downloading = setup;
+        downloading.bundle = {};
+        downloading.release = "0.1.0";
+        downloading.releaseBase = "file://" + (work / "release").string();
+        Session s(downloading, yes);
+        check(s.until([&] { return s.link.connected(); }, 60s), "4b. without a bundle: matmux is downloaded and runs");
+        check(s.asked.size() == 1 && s.asked[0] == mobile::SshLink::Question::Kind::Install,
+              "4b. downloading is asked about");
+        check(s.sees("after-55"), "4b. and it shows the same terminal");
+        s.link.sendInput("\x02" "d");
+        s.until([&] { return s.exited.has_value(); });
+    }
     setup.computer.mode = mobile::Computer::Mode::Tabs;
     {
         Session s(setup, yes);

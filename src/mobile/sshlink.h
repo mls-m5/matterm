@@ -31,6 +31,10 @@ struct SshSetup {
         std::string name, link, data;
     };
     std::function<std::vector<Program>()> bundle;
+    // Without a bundle: the release (VERSION) to download from `releaseBase` onto the computer
+    // (src/mobile/remotescript.h downloadScript); empty: none.
+    std::string release;
+    std::string releaseBase;
 };
 
 class SshLink final : public TerminalLink {

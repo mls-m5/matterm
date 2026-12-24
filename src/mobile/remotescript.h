@@ -74,6 +74,32 @@ inline bool bundleRuns(const Probe &probe) {
     return probe.system == "Linux x86_64";
 }
 
+// Where matterm's releases are: BASE/vVERSION/ has matmux-linux-x86_64, matterm-daemon-linux-x86_64
+// and SHA256SUMS (.github/workflows/release.yml makes them).
+inline constexpr std::string_view releaseBase = "https://github.com/mls-m5/matterm/releases/download";
+
+// Run on the computer when the app carries no programs (an APK built with --no-bundle): fetches
+// the release `version`'s matmux and matterm-daemon with curl or wget, checks them against the
+// release's SHA256SUMS, and installs them as installScript does (versioned names from their
+// --version, the stable names pointing at them). Prints "installed" when every step worked.
+inline std::string downloadScript(std::string_view base, std::string_view version) {
+    return "set -e; umask 077; d=\"" + std::string(installDir) + "\"; mkdir -p \"$d\"; chmod 700 \"$d\"; "
+           "b=" + shellQuote(std::string(base) + "/v" + std::string(version)) + "; "
+           "t=$(mktemp -d \"$d/.download.XXXXXX\"); trap 'rm -rf \"$t\"' EXIT; "
+           "get() { if command -v curl >/dev/null 2>&1; then curl -fsSL -o \"$2\" \"$1\"; "
+           "elif command -v wget >/dev/null 2>&1; then wget -q -O \"$2\" \"$1\"; "
+           "else echo 'neither curl nor wget is there'; exit 3; fi; }; "
+           "get \"$b/SHA256SUMS\" \"$t/SHA256SUMS\"; "
+           "for p in matterm-daemon matmux; do get \"$b/$p-linux-x86_64\" \"$t/$p-linux-x86_64\"; done; "
+           "(cd \"$t\" && for p in matterm-daemon matmux; do grep \" $p-linux-x86_64\\$\" SHA256SUMS; done "
+           "| sha256sum -c --status) || { echo 'the downloaded programs do not match SHA256SUMS'; exit 4; }; "
+           "for p in matterm-daemon matmux; do f=\"$t/$p-linux-x86_64\"; chmod 700 \"$f\"; "
+           "v=$(\"$f\" --version | sed -n 's/^[a-z-]* \\([0-9]*\\.[0-9]*\\.[0-9]*\\)+\\([0-9a-f]\\{8\\}\\).*$/\\1-\\2/p'); "
+           "[ -n \"$v\" ] || { echo \"$p --version: no version\"; exit 5; }; "
+           "mv -f \"$f\" \"$d/$p-$v\"; ln -sfn \"$p-$v\" \"$d/.link.$$\"; mv -fT \"$d/.link.$$\" \"$d/$p\"; done; "
+           "echo installed";
+}
+
 // Reads a program from standard input into DIR/NAME (a new versioned name: a running older one
 // keeps its file), then points DIR/LINK at it. Prints "installed" at the end, so the app knows
 // every step worked. `name` and `link` are checked by safeFileName.

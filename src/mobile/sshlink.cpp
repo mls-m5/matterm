@@ -715,6 +715,34 @@ private:
             return true;
         }
         auto programs = bundleRuns(*probe) && setup_.bundle ? setup_.bundle() : std::vector<SshSetup::Program>{};
+        if (programs.empty() && bundleRuns(*probe) && !setup_.release.empty()) {
+            // No copy in the app: the computer fetches the release of this app's version.
+            const std::string base = setup_.releaseBase.empty() ? std::string(releaseBase) : setup_.releaseBase;
+            const auto reply = s_->ask(SshLink::Question::Kind::Install,
+                                       "There is no matmux on the computer. Download matmux and matterm-daemon " +
+                                           setup_.release + "\r\nfrom matterm's releases there (" + base +
+                                           "), checked by SHA256SUMS? y/n: ");
+            if (reply != "y" && reply != "yes") {
+                reason = "Not installed.";
+                return false;
+            }
+            s_->status("Downloading on the computer ...");
+            out.clear();
+            if (run(viaSh(downloadScript(base, setup_.release)), {}, out) != 0 ||
+                out.find("installed") == std::string::npos) {
+                reason = "Downloading matmux failed there: " + out;
+                return false;
+            }
+            out.clear();
+            run(viaSh(probeScript()), {}, out);
+            probe = parseProbe(out);
+            if (!probe || probe->matmux.empty()) {
+                reason = "matmux is still not there after downloading: " + out;
+                return false;
+            }
+            path = probe->matmux;
+            return true;
+        }
         if (programs.empty()) {
             reason = "There is no matmux on the computer (" + probe->system +
                      "), and this app has none for it.\r\nInstall matterm there, or choose a plain shell.";
