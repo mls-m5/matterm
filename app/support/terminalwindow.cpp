@@ -209,8 +209,12 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         VtParser &parser;
         TerminalModel &terminal;
         std::function<void()> drawNow;
-        Screen(VtParser &p, TerminalModel &m, std::function<void()> d)
-            : parser(p), terminal(m), drawNow(std::move(d)) {}
+        std::function<void()> attachNow;
+        Screen(VtParser &p, TerminalModel &m, std::function<void()> d, std::function<void()> a)
+            : parser(p), terminal(m), drawNow(std::move(d)), attachNow(std::move(a)) {}
+        void sync() override {
+            attachNow();
+        }
         void print(std::string_view bytes) override {
             parser.feed(bytes);
         }
@@ -230,7 +234,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         auto frame = model.frame(backend.cellHeight());
         frame.palette = &palette;
         draw(frame);
-    });
+    }, attach);
     host.start(screen);
     attach();
     if (config.hidden) {

@@ -33,6 +33,9 @@ public:
     virtual const TerminalModel &model() const = 0;
     // Draws a frame now (smoke tests).
     virtual void draw() = 0;
+    // Gives a new link from the host the terminal's size and the events, as the event loop does
+    // after every tick (smoke tests that tick themselves).
+    virtual void sync() = 0;
 };
 
 class TerminalWindowHost {

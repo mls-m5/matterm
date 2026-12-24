@@ -1,0 +1,117 @@
+#pragma once
+
+// What the phone app runs on the computer over ssh (docs/ANDROID_PLAN.md, phase 2): find matmux,
+// install matmux and matterm-daemon from the app when the computer has none, and start matmux in a
+// PTY. Pure text: the scripts and the reading of their answers, unit-tested without a network.
+//
+// Every command goes through `sh -c`, so it works whatever the login shell is (fish, say). Files go
+// where `--daemon-install` and tools/update-local.sh put them: ~/.local/share/matterm/bin, as
+// versioned names with the stable names matmux and matterm-daemon pointing at them.
+
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace mobile {
+
+inline std::string shellQuote(std::string_view text) {
+    std::string out = "'";
+    for (const char c : text) {
+        if (c == '\'') {
+            out += "'\\''";
+        }
+        else {
+            out += c;
+        }
+    }
+    return out + "'";
+}
+
+// A script for the remote login shell, run by sh.
+inline std::string viaSh(std::string_view script) {
+    return "sh -c " + shellQuote(script);
+}
+
+inline constexpr std::string_view installDir = "$HOME/.local/share/matterm/bin";
+
+// Prints "matmux PATH" when there is a matmux (the installed one first, then one on PATH), else
+// "none SYSTEM MACHINE" (uname -sm), for the question whether the app's copy would run there.
+inline std::string probeScript() {
+    return "d=\"" + std::string(installDir) +
+           "\"; if [ -x \"$d/matmux\" ]; then echo \"matmux $d/matmux\"; "
+           "elif p=$(command -v matmux 2>/dev/null) && [ -n \"$p\" ]; then echo \"matmux $p\"; "
+           "else echo \"none $(uname -sm)\"; fi";
+}
+
+struct Probe {
+    std::string matmux; // Its path, when there is one.
+    std::string system; // Otherwise "Linux x86_64" and the like.
+};
+
+// The probe's answer; nothing when the output is not one (the login shell printed something else
+// first: only the last line counts).
+inline std::optional<Probe> parseProbe(std::string_view output) {
+    while (!output.empty() && (output.back() == '\n' || output.back() == '\r')) {
+        output.remove_suffix(1);
+    }
+    if (const auto newline = output.rfind('\n'); newline != std::string_view::npos) {
+        output.remove_prefix(newline + 1);
+    }
+    Probe probe;
+    if (output.rfind("matmux ", 0) == 0 && output.size() > 7) {
+        probe.matmux = std::string(output.substr(7));
+        return probe;
+    }
+    if (output.rfind("none ", 0) == 0) {
+        probe.system = std::string(output.substr(5));
+        return probe;
+    }
+    return std::nullopt;
+}
+
+// The copy the app carries runs on this system.
+inline bool bundleRuns(const Probe &probe) {
+    return probe.system == "Linux x86_64";
+}
+
+// Reads a program from standard input into DIR/NAME (a new versioned name: a running older one
+// keeps its file), then points DIR/LINK at it. Prints "installed" at the end, so the app knows
+// every step worked. `name` and `link` are checked by safeFileName.
+inline std::string installScript(std::string_view name, std::string_view link) {
+    const std::string n = shellQuote(name), l = shellQuote(link);
+    return "set -e; umask 077; d=\"" + std::string(installDir) +
+           "\"; mkdir -p \"$d\"; chmod 700 \"$d\"; t=\"$d/.upload.$$\"; cat > \"$t\"; "
+           "chmod 700 \"$t\"; mv -f \"$t\" \"$d/\"" + n + "; ln -sfn " + n +
+           " \"$d/.link.$$\"; mv -fT \"$d/.link.$$\" \"$d/\"" + l + "; echo installed";
+}
+
+// Names the install script writes: letters, digits, '.', '_', '-', not starting with '.'.
+inline bool safeFileName(std::string_view name) {
+    if (name.empty() || name.size() > 128 || name.front() == '.') {
+        return false;
+    }
+    for (const char c : name) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// What the PTY runs: matmux at `path`, opening the most recently used terminal (a new one when
+// there is none). `exec` so that the channel's exit status is matmux's.
+inline std::string matmuxCommand(std::string_view path) {
+    return viaSh("exec " + shellQuote(path) + " --last");
+}
+
+// Puts a public key line into ~/.ssh/authorized_keys unless it is there already.
+inline std::string authorizeKeyScript(std::string_view publicKey) {
+    const std::string key = shellQuote(publicKey);
+    return "set -e; umask 077; mkdir -p \"$HOME/.ssh\"; f=\"$HOME/.ssh/authorized_keys\"; "
+           "touch \"$f\"; grep -qxF " + key + " \"$f\" || printf '%s\\n' " + key +
+           " >> \"$f\"; echo authorized";
+}
+
+} // namespace mobile

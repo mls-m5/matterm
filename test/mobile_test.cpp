@@ -1,0 +1,235 @@
+// The phone app's pure parts: the scripts it runs on a computer, the saved computers, and the
+// list it starts with (src/mobile).
+#include "mls-unit-test/unittest.h"
+#include "computers.h"
+#include "launcher.h"
+#include "remotescript.h"
+
+#include <cstdlib>
+#include <filesystem>
+#include <unistd.h>
+#include <cstdio>
+#include <string>
+
+using namespace mobile;
+
+namespace {
+// A folder for a script's HOME, in the folder the test runs in.
+std::string scratch(const std::string &name) {
+    return (std::filesystem::current_path() / (name + "-" + std::to_string(getpid()))).string();
+}
+
+// Runs a script with sh, its output in `out`; for the scripts' quoting.
+int sh(const std::string &command, std::string &out) {
+    FILE *pipe = popen(command.c_str(), "r");
+    if (!pipe) {
+        return -1;
+    }
+    char buffer[256];
+    while (fgets(buffer, sizeof buffer, pipe)) {
+        out += buffer;
+    }
+    return pclose(pipe);
+}
+
+Computer sample() {
+    Computer c;
+    c.name = "work";
+    c.host = "box.example";
+    c.port = 2222;
+    c.user = "me";
+    c.jump = "gate@jump.example:22";
+    return c;
+}
+
+std::string type(Launcher &launcher, const std::string &keys) {
+    return launcher.input(keys).output;
+}
+} // namespace
+
+TEST_SUIT_BEGIN(Mobile)
+
+TEST_CASE("shellQuote survives sh, quotes and all") {
+    std::string out;
+    EXPECT_EQ(sh("printf '%s' " + shellQuote("it's $HOME `x` \"q\""), out), 0);
+    EXPECT_EQ(out, std::string("it's $HOME `x` \"q\""));
+    out.clear();
+    EXPECT_EQ(sh(viaSh("printf '%s' a'b'"), out), 0);
+    EXPECT_EQ(out, std::string("ab"));
+}
+
+TEST_CASE("The probe's answer is its last line") {
+    auto p = parseProbe("Welcome to the box\nmatmux /home/me/.local/share/matterm/bin/matmux\n");
+    EXPECT(p && p->matmux == "/home/me/.local/share/matterm/bin/matmux");
+    p = parseProbe("none Linux x86_64\r\n");
+    EXPECT(p && p->matmux.empty() && p->system == "Linux x86_64" && bundleRuns(*p));
+    p = parseProbe("none Linux aarch64");
+    EXPECT(p && !bundleRuns(*p));
+    EXPECT(!parseProbe("sh: syntax error"));
+}
+
+TEST_CASE("The probe finds an installed matmux first, then one on PATH") {
+    const std::string home = scratch("mobile-test");
+    std::string out;
+    EXPECT_EQ(sh("HOME=" + home + " PATH=/usr/bin:/bin " + viaSh(probeScript()), out), 0);
+    EXPECT(out.rfind("none ", 0) == 0);
+    out.clear();
+    sh("mkdir -p " + home + "/.local/share/matterm/bin && printf '#!/bin/sh\\n' > " + home +
+           "/.local/share/matterm/bin/matmux && chmod 700 " + home + "/.local/share/matterm/bin/matmux",
+       out);
+    out.clear();
+    EXPECT_EQ(sh("HOME=" + home + " " + viaSh(probeScript()), out), 0);
+    EXPECT_EQ(out, "matmux " + home + "/.local/share/matterm/bin/matmux\n");
+    sh("rm -rf " + home, out);
+}
+
+TEST_CASE("The install script writes the versioned file and points the stable name at it") {
+    const std::string home = scratch("mobile-install");
+    std::string out;
+    EXPECT_EQ(sh("echo program | HOME=" + home + " " + viaSh(installScript("matmux-1.3.7-abcd1234", "matmux")),
+                 out),
+              0);
+    EXPECT_EQ(out, std::string("installed\n"));
+    out.clear();
+    sh("readlink " + home + "/.local/share/matterm/bin/matmux; cat " + home +
+           "/.local/share/matterm/bin/matmux-1.3.7-abcd1234; stat -c %a " + home + "/.local/share/matterm/bin",
+       out);
+    EXPECT_EQ(out, std::string("matmux-1.3.7-abcd1234\nprogram\n700\n"));
+    sh("rm -rf " + home, out);
+}
+
+TEST_CASE("Only plain file names are installed") {
+    EXPECT(safeFileName("matmux-1.3.7-abcd1234"));
+    EXPECT(!safeFileName("../x"));
+    EXPECT(!safeFileName(".hidden"));
+    EXPECT(!safeFileName("a b"));
+    EXPECT(!safeFileName(""));
+}
+
+TEST_CASE("Authorizing a key adds it once") {
+    const std::string home = scratch("mobile-auth");
+    const std::string key = "ssh-ed25519 AAAAC3Nza matterm-phone";
+    std::string out;
+    EXPECT_EQ(sh("HOME=" + home + " " + viaSh(authorizeKeyScript(key)), out), 0);
+    EXPECT_EQ(sh("HOME=" + home + " " + viaSh(authorizeKeyScript(key)), out), 0);
+    out.clear();
+    sh("cat " + home + "/.ssh/authorized_keys", out);
+    EXPECT_EQ(out, key + "\n");
+    sh("rm -rf " + home, out);
+}
+
+TEST_CASE("matmux is started with --last through sh") {
+    EXPECT_EQ(matmuxCommand("/h/bin/matmux"), std::string("sh -c 'exec '\\''/h/bin/matmux'\\'' --last'"));
+}
+
+TEST_CASE("Computers survive the file, bad lines are skipped") {
+    auto shell = sample();
+    shell.name = "laptop";
+    shell.jump.clear();
+    shell.port = 22;
+    shell.mode = Computer::Mode::Shell;
+    const auto text = formatComputers({sample(), shell});
+    const auto back = parseComputers(text + "garbage\nmatterm-computer-1\tx\t-bad\t22\tme\t\tmatmux\n");
+    EXPECT_EQ(back.size(), std::size_t(2));
+    EXPECT_EQ(back[0].destination(), std::string("me@box.example:2222"));
+    EXPECT_EQ(back[0].jump, std::string("gate@jump.example:22"));
+    EXPECT(back[1].mode == Computer::Mode::Shell);
+    EXPECT_EQ(back[1].destination(), std::string("me@box.example"));
+}
+
+TEST_CASE("A computer with a bad field is not saved") {
+    auto c = sample();
+    EXPECT(computerProblem(c).empty());
+    c.user = "-oProxyCommand=x";
+    EXPECT(!computerProblem(c).empty());
+    c = sample();
+    c.host = "me@box";
+    EXPECT(!computerProblem(c).empty());
+    c = sample();
+    c.jump = "a b";
+    EXPECT(!computerProblem(c).empty());
+}
+
+TEST_CASE("The list shows the computers; a number connects") {
+    Launcher launcher({sample()}, "ssh-ed25519 KEY");
+    const auto screen = launcher.start().output;
+    EXPECT(screen.find("work") != std::string::npos);
+    EXPECT(screen.find("me@box.example:2222 via gate@jump.example:22") != std::string::npos);
+    type(launcher, "1\r");
+    const auto request = launcher.takeRequest();
+    EXPECT(request && request->kind == Launcher::Request::Kind::Connect && request->index == 0);
+    EXPECT(!launcher.takeRequest());
+    type(launcher, "2\r");
+    EXPECT(!launcher.takeRequest());
+}
+
+TEST_CASE("A new computer is asked for field by field, Enter keeping the default") {
+    Launcher launcher({}, "KEY");
+    launcher.start();
+    EXPECT(type(launcher, "n\r").find("Host") != std::string::npos);
+    EXPECT(type(launcher, "pc.lan\r").find("User") != std::string::npos);
+    EXPECT(type(launcher, "bad user\r").find("A user name") != std::string::npos);
+    type(launcher, "me\r");     // User.
+    type(launcher, "\r");       // Port: 22.
+    type(launcher, "\r");       // No jump host.
+    type(launcher, "\r");       // matmux.
+    const auto shown = type(launcher, "\r"); // Name: the host.
+    EXPECT(shown.find("Saved pc.lan.") != std::string::npos);
+    const auto request = launcher.takeRequest();
+    EXPECT(request && request->kind == Launcher::Request::Kind::Save);
+    EXPECT_EQ(launcher.computers().size(), std::size_t(1));
+    EXPECT_EQ(launcher.computers()[0].destination(), std::string("me@pc.lan"));
+    EXPECT(launcher.computers()[0].mode == Computer::Mode::Matmux);
+}
+
+TEST_CASE("Editing keeps what Enter keeps; - clears the jump host") {
+    Launcher launcher({sample()}, "KEY");
+    launcher.start();
+    type(launcher, "e\r"); // One computer: edits it at once.
+    type(launcher, "\r\r");     // Host, user kept.
+    type(launcher, "22\r");     // Port.
+    type(launcher, "-\r");      // No jump host.
+    type(launcher, "s\r");      // A plain shell.
+    type(launcher, "\r");       // Name kept.
+    EXPECT(launcher.takeRequest());
+    const auto &c = launcher.computers()[0];
+    EXPECT_EQ(c.destination(), std::string("me@box.example"));
+    EXPECT(c.jump.empty());
+    EXPECT(c.mode == Computer::Mode::Shell);
+    EXPECT_EQ(c.name, std::string("work"));
+}
+
+TEST_CASE("Delete asks first; Escape cancels a form") {
+    Launcher launcher({sample(), sample()}, "KEY");
+    launcher.start();
+    EXPECT(type(launcher, "x\r").find("Which number") != std::string::npos);
+    EXPECT(type(launcher, "2\r").find("Delete work? y/n") != std::string::npos);
+    type(launcher, "n\r");
+    EXPECT_EQ(launcher.computers().size(), std::size_t(2));
+    type(launcher, "x\r2\ry\r");
+    EXPECT_EQ(launcher.computers().size(), std::size_t(1));
+    type(launcher, "n\rnew.host\r");
+    type(launcher, "\x1b");
+    EXPECT_EQ(launcher.computers().size(), std::size_t(1));
+}
+
+TEST_CASE("Keys' escape sequences and Backspace are not typed") {
+    Launcher launcher({sample()}, "KEY");
+    launcher.start();
+    type(launcher, "\x1b[A9\x7f");
+    type(launcher, "1\r");
+    const auto request = launcher.takeRequest();
+    EXPECT(request && request->kind == Launcher::Request::Kind::Connect);
+}
+
+TEST_CASE("k shows this phone's key; d asks for the demo") {
+    Launcher launcher({}, "ssh-ed25519 AAAA phone");
+    launcher.start();
+    EXPECT(type(launcher, "k\r").find("ssh-ed25519 AAAA phone") != std::string::npos);
+    type(launcher, "\r");
+    type(launcher, "d\r");
+    const auto request = launcher.takeRequest();
+    EXPECT(request && request->kind == Launcher::Request::Kind::Demo);
+}
+
+TEST_SUIT_END

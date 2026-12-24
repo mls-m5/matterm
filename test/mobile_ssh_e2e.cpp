@@ -1,0 +1,283 @@
+// The phone app's ssh link from end to end, against a real sshd of its own on 127.0.0.1 (only
+// built when sshd and ssh-keygen are installed; it passes with a note when sshd cannot start):
+//   1. a plain shell: the host key is asked about once, a command runs, `exit` ends it;
+//   2. the second connection asks nothing (the key is known now);
+//   3. matmux: missing, so the app's copy is installed after asking; a command in its terminal;
+//   4. the connection dies (sshd and its sessions killed): lost() says so; with sshd back, a new
+//      connection with `matmux --last` comes back to the same terminal, its output still there;
+//   5. the computer stops answering without closing anything (sshd stopped, as when a phone's
+//      network went away in its sleep): probe() finds out within seconds.
+// The sessions get a HOME and XDG_RUNTIME_DIR inside the work folder, so nothing touches the
+// user's own matterm. Usage: mobile_ssh_e2e WORKDIR MATMUX MATTERM-DAEMON
+#include "sshlink.h"
+
+#include <algorithm>
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <pwd.h>
+#include <sstream>
+#include <string>
+#include <sys/wait.h>
+#include <thread>
+#include <vector>
+#include <unistd.h>
+
+namespace fs = std::filesystem;
+using namespace std::chrono_literals;
+
+namespace {
+
+int failures = 0;
+void check(bool ok, const std::string &what) {
+    std::cout << (ok ? "pass  " : "FAIL  ") << what << "\n";
+    if (!ok) {
+        ++failures;
+    }
+}
+
+std::string readAll(const fs::path &path) {
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream out;
+    out << in.rdbuf();
+    return out.str();
+}
+
+struct Sshd {
+    pid_t pid = 0;
+    fs::path config;
+    int port = 0;
+    bool start() {
+        pid = fork();
+        if (pid == 0) {
+            setpgid(0, 0); // Its own group: killing it takes the sessions too.
+            const std::string c = config.string();
+            execl("/usr/sbin/sshd", "/usr/sbin/sshd", "-D", "-f", c.c_str(), "-o", ("Port=" + std::to_string(port)).c_str(),
+                  static_cast<char *>(nullptr));
+            _exit(127);
+        }
+        std::this_thread::sleep_for(500ms);
+        int status = 0;
+        return waitpid(pid, &status, WNOHANG) == 0;
+    }
+    // sshd and every process under it (the connections' sshd processes may leave its group),
+    // as a computer that vanished: the connections die without a goodbye.
+    void kill() {
+        signal(SIGKILL);
+        waitpid(pid, nullptr, 0);
+        pid = 0;
+    }
+    void signal(int number) {
+        if (pid <= 0) {
+            return;
+        }
+        std::vector<pid_t> tree{pid};
+        for (bool grew = true; grew;) {
+            grew = false;
+            for (const auto &entry : fs::directory_iterator("/proc")) {
+                const pid_t child = std::atoi(entry.path().filename().c_str());
+                if (child <= 0 || std::find(tree.begin(), tree.end(), child) != tree.end()) {
+                    continue;
+                }
+                std::istringstream stat(readAll(entry.path() / "stat"));
+                std::string skip;
+                pid_t parent = 0;
+                // pid (comm) state ppid; comm has no spaces for sshd and shells.
+                stat >> skip >> skip >> skip >> parent;
+                if (std::find(tree.begin(), tree.end(), parent) != tree.end()) {
+                    tree.push_back(child);
+                    grew = true;
+                }
+            }
+        }
+        for (const auto p : tree) {
+            std::error_code error;
+            const auto exe = fs::read_symlink("/proc/" + std::to_string(p) + "/exe", error);
+            if (!error && exe.filename() == "sshd") {
+                ::kill(p, number); // The daemon and matmux's terminals are not sshd: they stay.
+            }
+        }
+    }
+};
+
+// One connection, driven like the app does: poll, answer questions, collect output.
+struct Session {
+    mobile::SshLink link;
+    std::string output;
+    std::vector<mobile::SshLink::Question::Kind> asked;
+    std::optional<int> exited;
+    std::optional<std::string> closed;
+    std::function<std::string(const mobile::SshLink::Question &)> reply;
+
+    Session(mobile::SshSetup setup, std::function<std::string(const mobile::SshLink::Question &)> answer)
+        : link(std::move(setup), 100, 30), reply(std::move(answer)) {
+        TerminalLink::Events events;
+        events.output = [this](std::string_view bytes) { output.append(bytes); };
+        events.exited = [this](int code, int) { exited = code; };
+        events.closed = [this](std::string_view why) { closed = std::string(why); };
+        link.setEvents(std::move(events));
+        link.onQuestion = [this](const mobile::SshLink::Question &q) {
+            asked.push_back(q.kind);
+            link.answer(reply(q));
+        };
+        link.onStatus = [](const std::string &text) { std::cout << "      " << text << "\n"; };
+    }
+    // Polls until `done` or the time is up; true when done.
+    bool until(const std::function<bool()> &done, std::chrono::milliseconds limit = 20s) {
+        const auto end = std::chrono::steady_clock::now() + limit;
+        while (std::chrono::steady_clock::now() < end) {
+            link.poll();
+            if (done()) {
+                return true;
+            }
+            std::this_thread::sleep_for(10ms);
+        }
+        link.poll();
+        return done();
+    }
+    bool sees(const std::string &text, std::chrono::milliseconds limit = 20s) {
+        return until([&] { return output.find(text) != std::string::npos; }, limit);
+    }
+};
+
+// Daemons started under `bin` (found by their executable), stopped at the end.
+void stopDaemons(const fs::path &bin) {
+    for (const auto &entry : fs::directory_iterator("/proc")) {
+        std::error_code error;
+        const auto exe = fs::read_symlink(entry.path() / "exe", error);
+        if (!error && exe.parent_path() == bin) {
+            ::kill(std::atoi(entry.path().filename().c_str()), SIGTERM);
+        }
+    }
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    if (argc != 4) {
+        std::cerr << "usage: mobile_ssh_e2e WORKDIR MATMUX MATTERM-DAEMON\n";
+        return 2;
+    }
+    const fs::path work = fs::absolute(argv[1]);
+    fs::remove_all(work);
+    fs::create_directories(work / "home");
+    fs::create_directories(work / "run");
+    fs::create_directories(work / "app");
+    fs::create_directories(work / "bundle");
+    fs::permissions(work / "run", fs::perms::owner_all);
+    const auto keygen = [&](const fs::path &file) {
+        return std::system(("ssh-keygen -q -t ed25519 -N '' -f '" + file.string() + "'").c_str()) == 0;
+    };
+    if (!keygen(work / "host_key")) {
+        std::cout << "ssh-keygen failed: skipped\n";
+        return 0;
+    }
+    // The app's key, and the computer's authorized_keys allowing it.
+    std::string error;
+    const auto publicKey = mobile::ensureIdentity((work / "app/id_ed25519").string(), "test", error);
+    check(!publicKey.empty() && publicKey.rfind("ssh-ed25519 ", 0) == 0, "the app makes an Ed25519 key");
+    check((fs::status(work / "app/id_ed25519").permissions() & (fs::perms::group_all | fs::perms::others_all)) ==
+              fs::perms::none,
+          "only the owner can read the private key");
+    std::ofstream(work / "authorized_keys") << publicKey << "\n";
+    Sshd sshd;
+    sshd.port = 20000 + int(getpid() % 20000);
+    sshd.config = work / "sshd_config";
+    std::ofstream(sshd.config) << "ListenAddress 127.0.0.1\nHostKey " << (work / "host_key").string()
+                               << "\nAuthorizedKeysFile " << (work / "authorized_keys").string()
+                               << "\nPidFile " << (work / "sshd.pid").string()
+                               << "\nUsePAM no\nStrictModes no\nPasswordAuthentication no\n"
+                                  "KbdInteractiveAuthentication no\nSetEnv HOME="
+                               << (work / "home").string() << " XDG_RUNTIME_DIR=" << (work / "run").string()
+                               << "\n";
+    if (!sshd.start()) {
+        std::cout << "sshd did not start (not allowed here?): skipped\n";
+        return 0;
+    }
+    // The bundle the app would carry.
+    fs::copy_file(argv[2], work / "bundle/matmux");
+    fs::copy_file(argv[3], work / "bundle/matterm-daemon");
+    std::ofstream(work / "bundle/manifest") << "matterm-daemon-test matterm-daemon matterm-daemon\n"
+                                               "matmux-test matmux matmux\n";
+
+    mobile::SshSetup setup;
+    setup.computer.name = "here";
+    setup.computer.host = "127.0.0.1";
+    setup.computer.port = sshd.port;
+    setup.computer.user = getpwuid(getuid())->pw_name;
+    setup.computer.mode = mobile::Computer::Mode::Shell;
+    setup.identity = (work / "app/id_ed25519").string();
+    setup.knownHosts = (work / "app/known_hosts").string();
+    setup.bundle = [&] {
+        std::vector<mobile::SshSetup::Program> programs;
+        programs.push_back({"matterm-daemon-test", "matterm-daemon", readAll(work / "bundle/matterm-daemon")});
+        programs.push_back({"matmux-test", "matmux", readAll(work / "bundle/matmux")});
+        return programs;
+    };
+    const auto yes = [](const mobile::SshLink::Question &) { return std::string("y"); };
+
+    {
+        Session s(setup, yes);
+        check(s.until([&] { return s.link.connected(); }), "1. a shell connects");
+        check(s.asked.size() == 1 && s.asked[0] == mobile::SshLink::Question::Kind::HostKey,
+              "1. the unknown host key is asked about");
+        s.link.sendInput("echo hi-$((1+2))\r");
+        check(s.sees("hi-3"), "1. a command runs in the shell");
+        s.link.sendInput("exit\r");
+        check(s.until([&] { return s.exited.has_value(); }) && *s.exited == 0, "1. exit ends it with code 0");
+        check(!s.link.lost(), "1. an exit is not a lost connection");
+    }
+    {
+        Session s(setup, yes);
+        check(s.until([&] { return s.link.connected(); }) && s.asked.empty(), "2. a known host asks nothing");
+        s.link.close();
+    }
+    setup.computer.mode = mobile::Computer::Mode::Matmux;
+    {
+        Session s(setup, yes);
+        check(s.until([&] { return s.link.connected(); }, 60s), "3. matmux starts");
+        check(s.asked.size() == 1 && s.asked[0] == mobile::SshLink::Question::Kind::Install,
+              "3. installing matmux is asked about");
+        check(fs::is_symlink(work / "home/.local/share/matterm/bin/matmux") &&
+                  fs::exists(work / "home/.local/share/matterm/bin/matterm-daemon-test"),
+              "3. matmux and the daemon are installed with versioned names");
+        std::this_thread::sleep_for(1s); // The new terminal's shell starts.
+        s.link.sendInput("echo before-$((40+2))\r");
+        check(s.sees("before-42"), "3. a command runs in matmux's terminal");
+        sshd.kill();
+        check(s.until([&] { return s.closed.has_value(); }, 40s) && s.link.lost(),
+              "4. a dead connection is noticed as lost");
+    }
+    check(sshd.start(), "4. sshd is back");
+    {
+        Session s(setup, yes);
+        check(s.until([&] { return s.link.connected(); }, 30s) && s.asked.empty(),
+              "4. connecting again asks nothing (matmux is there)");
+        check(s.sees("before-42"), "4. matmux --last shows the same terminal, its output kept");
+        s.link.sendInput("echo after-$((50+5))\r");
+        check(s.sees("after-55"), "4. and it takes commands");
+        s.link.sendInput("\x02" "d"); // Ctrl+B d: matmux detaches and ends.
+        check(s.until([&] { return s.exited.has_value(); }), "4. Ctrl+B d ends matmux, not as lost");
+    }
+    {
+        Session s(setup, yes);
+        check(s.until([&] { return s.link.connected(); }, 30s), "5. connected again");
+        sshd.signal(SIGSTOP);
+        const auto asked = std::chrono::steady_clock::now();
+        s.link.probe();
+        check(s.until([&] { return s.closed.has_value(); }, 15s) && s.link.lost(),
+              "5. probe() finds a silent computer lost");
+        std::cout << "      after " << std::chrono::duration_cast<std::chrono::milliseconds>(
+                                          std::chrono::steady_clock::now() - asked).count()
+                  << " ms\n";
+    }
+    sshd.kill();
+    stopDaemons(fs::canonical(work / "home/.local/share/matterm/bin"));
+    std::cout << (failures == 0 ? "SUCCESS" : "FAILED") << "\n";
+    return failures == 0 ? 0 : 1;
+}

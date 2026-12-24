@@ -1,0 +1,545 @@
+// matterm-mobile: the Android app (android/README.md), also built for the desktop to try it there.
+// A list of computers (src/mobile/launcher.h); choosing one logs in over ssh inside the app and
+// runs matmux there (src/mobile/sshlink.h), so the terminals stay on the computer. When the
+// connection is lost (the phone slept, the network changed) the app connects again by itself and
+// `matmux --last` comes back to the same terminal. The pretend system is there too (d).
+#include "computers.h"
+#include "fontpath.h"
+#include "launcher.h"
+#include "scriptedlink.h"
+#include "scriptedprogram.h"
+#include "sshlink.h"
+#include "terminalmodel.h"
+#include "terminalwindow.h"
+
+#include <SDL.h>
+
+#include <algorithm>
+#include <charconv>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+void usage(std::ostream &out, const char *program) {
+    out << "Usage: " << program << " [OPTIONS]\n\n"
+        << "matterm's phone app: computers to log in to over ssh, running matmux there.\n\n"
+           "  --help, -h          Show this help.\n"
+           "  --data DIR          Where the app keeps its computers, key and known hosts\n"
+           "                      (default: SDL's folder for the app's preferences).\n"
+           "  --bundle DIR        The matmux and matterm-daemon it can install: DIR/manifest\n"
+           "                      lists \"name link file\" per line (the APK has its own).\n"
+           "  --touch             The phone's interface (always on on Android).\n"
+           "  --font-size PIXELS  Font size, 1..128 (default: 18; on a phone 12, in\n"
+           "                      density-independent pixels).\n"
+           "  --smoke-test        Hidden-window self-test, then exit; with --type TEXT and\n"
+           "                      --expect TEXT steps (\\r: Enter, \\e: Escape) it drives the app.\n";
+}
+
+// A whole file through SDL, so that a path into the APK's assets works too.
+std::optional<std::string> readFile(const std::string &path) {
+    SDL_RWops *file = SDL_RWFromFile(path.c_str(), "rb");
+    if (!file) {
+        return std::nullopt;
+    }
+    std::string data;
+    char buffer[65536];
+    std::size_t n = 0;
+    while ((n = SDL_RWread(file, buffer, 1, sizeof buffer)) > 0) {
+        data.append(buffer, n);
+    }
+    SDL_RWclose(file);
+    return data;
+}
+
+bool writeFile(const std::string &path, const std::string &data) {
+    const std::string temporary = path + ".new";
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        if (!out.write(data.data(), std::streamsize(data.size()))) {
+            return false;
+        }
+    }
+    return std::rename(temporary.c_str(), path.c_str()) == 0;
+}
+
+// The programs the app can install, from `dir`/manifest: "name link file" per line.
+std::vector<mobile::SshSetup::Program> loadBundle(const std::string &dir) {
+    std::vector<mobile::SshSetup::Program> out;
+    const auto manifest = readFile(dir + "/manifest");
+    if (!manifest) {
+        return out;
+    }
+    std::istringstream lines(*manifest);
+    std::string name, link, file;
+    while (lines >> name >> link >> file) {
+        if (auto data = readFile(dir + "/" + file)) {
+            out.push_back({name, link, std::move(*data)});
+        }
+        else {
+            return {};
+        }
+    }
+    return out;
+}
+
+class MobileHost final : public TerminalWindowHost {
+public:
+    MobileHost(std::string data, std::string bundle)
+        : data_(std::move(data)), bundle_(std::move(bundle)) {}
+
+    void start(TerminalScreen &screen) override {
+        screen_ = &screen;
+        if (const auto text = readFile(path("computers"))) {
+            computers_ = mobile::parseComputers(*text);
+        }
+        std::string error;
+        publicKey_ = mobile::ensureIdentity(path("id_ed25519"), "matterm-phone", error);
+        showMenu(publicKey_.empty() ? "No key for this phone: " + error : "");
+    }
+
+    TerminalLink *link() override {
+        switch (state_) {
+        case State::Menu:
+            return menu_.get();
+        case State::Demo:
+            return demo_.get();
+        case State::Ssh:
+            return ssh_.get();
+        case State::Waiting:
+            return nullptr;
+        }
+        return nullptr;
+    }
+
+    void tick() override {
+        const auto now = SDL_GetTicks64();
+        if (state_ == State::Menu) {
+            menu_->tick();
+            if (const auto request = launcher_->takeRequest()) {
+                handle(*request);
+            }
+        }
+        else if (state_ == State::Demo) {
+            demo_->tick();
+        }
+        else if (state_ == State::Ssh) {
+            wasConnected_ = wasConnected_ || ssh_->connected();
+            ssh_->poll();
+        }
+        else if (state_ == State::Waiting && now >= retryAt_) {
+            connect(true);
+        }
+        // What a link's callback decided, done now that no callback runs.
+        if (next_) {
+            auto step = std::move(next_);
+            next_ = {};
+            step();
+        }
+    }
+
+    bool animating() const override {
+        if (state_ == State::Menu) {
+            return menu_->nextDeadline().has_value();
+        }
+        if (state_ == State::Demo) {
+            return demo_->nextDeadline().has_value();
+        }
+        return state_ == State::Ssh && ssh_->pending();
+    }
+    bool running() const override {
+        return true;
+    }
+
+    void exited(int code) override {
+        if (state_ == State::Demo) {
+            next_ = [this] { showMenu(""); };
+        }
+        else if (state_ == State::Ssh) {
+            // matmux ended: Ctrl+B d, or its last terminal closed. Not a lost connection.
+            next_ = [this, code] {
+                // A failure's message is on the screen, which the list replaces: keep its end.
+                showMenu(code == 0 ? "" : lastLines(5) + "It ended with code " + std::to_string(code) + ".");
+            };
+        }
+    }
+
+    void closed(std::string_view reason) override {
+        if (state_ != State::Ssh) {
+            return;
+        }
+        const std::string why(reason);
+        if (ssh_->lost() && wasConnected_) {
+            next_ = [this, why] { lostConnection(why); };
+        }
+        else {
+            next_ = [this, why] { showMenu(why); };
+        }
+    }
+
+    bool input(std::string_view bytes) override {
+        if (state_ == State::Waiting) {
+            if (bytes == "\x1b" || bytes == "\x03") {
+                showMenu("Stopped connecting again.");
+            }
+            else if (bytes == "\r") {
+                connect(true);
+            }
+            return true;
+        }
+        if (state_ != State::Ssh) {
+            return false;
+        }
+        if (asking_) {
+            answerKeys(bytes);
+            return true;
+        }
+        if (!ssh_->connected()) {
+            if (bytes == "\x1b" || bytes == "\x03") {
+                ssh_->close();
+                showMenu("Cancelled.");
+            }
+            return true; // Nothing to type into yet.
+        }
+        return false;
+    }
+
+    void appState(bool foreground) override {
+        if (!foreground) {
+            return;
+        }
+        // Back from the background: the connection may have died while the phone slept. Ask at
+        // once instead of finding out at the next keepalive; when it is gone, connect again now.
+        if (state_ == State::Ssh) {
+            ssh_->probe();
+        }
+        else if (state_ == State::Waiting) {
+            retryAt_ = 0;
+        }
+    }
+
+    // The smoke test: the list appears; then the steps given with --type and --expect, in order
+    // (keys typed as on the keyboard; text waited for on the screen, up to 30 s each).
+    struct Step {
+        bool type = false;
+        std::string text;
+    };
+    std::vector<Step> steps;
+
+    std::optional<int> smoke(TerminalScreen &screen) override {
+        const auto screenText = [&] {
+            const auto &model = screen.model();
+            std::string text;
+            for (std::size_t y = 0; y < model.rows(); ++y) {
+                for (std::size_t x = 0; x < model.columns(); ++x) {
+                    const auto c = model.cell(x, y).codePoint;
+                    text.push_back(c < 128 ? char(c) : '?');
+                }
+                text.push_back('\n');
+            }
+            return text;
+        };
+        const auto frame = [&] {
+            tick();
+            screen.sync();
+            SDL_Delay(10);
+        };
+        for (int i = 0; i < 4; ++i) {
+            frame();
+        }
+        if (screenText().rfind("matterm", 0) != 0) {
+            throw std::runtime_error("mobile smoke: no list of computers:\n" + screenText());
+        }
+        for (const auto &step : steps) {
+            if (step.type) {
+                if (!input(step.text) && link()) {
+                    link()->sendInput(step.text);
+                }
+                frame();
+                continue;
+            }
+            const auto deadline = SDL_GetTicks64() + 30000;
+            while (screenText().find(step.text) == std::string::npos && SDL_GetTicks64() < deadline) {
+                frame();
+            }
+            if (screenText().find(step.text) == std::string::npos) {
+                throw std::runtime_error("mobile smoke: \"" + step.text + "\" never showed:\n" + screenText());
+            }
+            std::cout << "saw: " << step.text << "\n";
+        }
+        screen.draw();
+        std::cout << "matterm-mobile smoke test passed\n";
+        return 0;
+    }
+
+private:
+    enum class State { Menu, Demo, Ssh, Waiting };
+
+    std::string path(const char *name) const {
+        return data_ + "/" + name;
+    }
+
+    std::unique_ptr<ScriptedLink> program(std::unique_ptr<ScriptedLink::Program> program) {
+        const auto begin = std::chrono::steady_clock::now();
+        ScriptedLink::Config config;
+        config.clock = [begin] {
+            return protocol::Time(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - begin));
+        };
+        config.columns = screen_->columns();
+        config.rows = screen_->rows();
+        return std::make_unique<ScriptedLink>(config, Script(), std::move(program));
+    }
+
+    // Back to the list: whatever ran left its modes (alternate screen, mouse), so reset first.
+    void showMenu(const std::string &notice) {
+        ssh_.reset();
+        demo_.reset();
+        asking_.reset();
+        screen_->print("\x1b" "c");
+        auto launcher = std::make_unique<mobile::Launcher>(computers_, publicKey_, notice);
+        launcher_ = launcher.get();
+        menu_ = program(std::move(launcher));
+        state_ = State::Menu;
+    }
+
+    void handle(const mobile::Launcher::Request &request) {
+        using Kind = mobile::Launcher::Request::Kind;
+        if (request.kind == Kind::Save) {
+            computers_ = launcher_->computers();
+            if (!writeFile(path("computers"), mobile::formatComputers(computers_))) {
+                next_ = [this] { showMenu("Could not save the list in " + data_ + "."); };
+            }
+        }
+        else if (request.kind == Kind::Demo) {
+            next_ = [this] {
+                fakeos::Config pretend;
+                pretend.columns = screen_->columns();
+                pretend.rows = screen_->rows();
+                pretend.seed = std::uint64_t(SDL_GetTicks64());
+                pretend.unixTime = std::int64_t(std::time(nullptr));
+                pretend.revealCharsPerSecond = 1250;
+                screen_->print("\x1b" "c");
+                demo_ = program(std::make_unique<fakeos::ScriptedProgram>(pretend));
+                state_ = State::Demo;
+            };
+        }
+        else if (request.index < computers_.size()) {
+            computer_ = request.index;
+            attempts_ = 0;
+            next_ = [this] { connect(false); };
+        }
+    }
+
+    void connect(bool again) {
+        menu_.reset();
+        launcher_ = nullptr;
+        asking_.reset();
+        wasConnected_ = false;
+        if (!again) {
+            screen_->print("\x1b" "c");
+        }
+        mobile::SshSetup setup;
+        setup.computer = computers_[computer_];
+        setup.identity = path("id_ed25519");
+        setup.knownHosts = path("known_hosts");
+        const std::string bundle = bundle_;
+        setup.bundle = [bundle] { return loadBundle(bundle); };
+        ssh_ = std::make_unique<mobile::SshLink>(std::move(setup), screen_->columns(), screen_->rows());
+        ssh_->onStatus = [this](const std::string &text) { say(text); };
+        ssh_->onQuestion = [this](const mobile::SshLink::Question &question) {
+            asking_ = question;
+            typed_.clear();
+            screen_->print("\r\n" + question.text);
+        };
+        state_ = State::Ssh;
+    }
+
+    void lostConnection(const std::string &why) {
+        ssh_.reset();
+        ++attempts_;
+        const int seconds = std::min(30, 1 << std::min(attempts_, 5));
+        retryAt_ = SDL_GetTicks64() + Uint64(attempts_ == 1 ? 0 : seconds * 1000);
+        state_ = State::Waiting;
+        screen_->print("\x1b[0m\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\r\n");
+        say(why);
+        say(attempts_ == 1 ? "Connecting again ..."
+                           : "Connecting again in " + std::to_string(seconds) +
+                                 " s (Enter: now, Escape: stop).");
+    }
+
+    // The last `count` lines with text on the screen, each ending in a line break.
+    std::string lastLines(int count) const {
+        const auto &model = screen_->model();
+        std::vector<std::string> lines;
+        for (std::size_t y = model.rows(); y-- > 0 && int(lines.size()) < count;) {
+            std::string line;
+            for (std::size_t x = 0; x < model.columns(); ++x) {
+                const char32_t c = model.cell(x, y).codePoint;
+                line += c >= 0x20 && c < 0x7f ? char(c) : ' ';
+            }
+            line.erase(line.find_last_not_of(' ') + 1);
+            if (!line.empty()) {
+                lines.insert(lines.begin(), line);
+            }
+        }
+        std::string out;
+        for (const auto &line : lines) {
+            out += line + "\r\n";
+        }
+        return out;
+    }
+
+    void say(const std::string &text) {
+        screen_->print("\x1b[2m" + text + "\x1b[0m\r\n");
+    }
+
+    // A line typed as the answer to the connection's question; a password is not shown.
+    void answerKeys(std::string_view bytes) {
+        if (bytes == "\x1b" || bytes == "\x03") {
+            asking_.reset();
+            screen_->print("\r\n");
+            ssh_->answer({});
+            return;
+        }
+        for (const char c : bytes) {
+            if (c == '\r' || c == '\n') {
+                asking_.reset();
+                screen_->print("\r\n");
+                ssh_->answer(std::exchange(typed_, {}));
+                return;
+            }
+            if (c == '\x7f' || c == '\b') {
+                if (!typed_.empty()) {
+                    do {
+                        typed_.pop_back();
+                    } while (!typed_.empty() && (static_cast<unsigned char>(typed_.back()) & 0xc0) == 0x80);
+                    if (!asking_->secret) {
+                        screen_->print("\b \b");
+                    }
+                }
+            }
+            else if (static_cast<unsigned char>(c) >= 0x20 && typed_.size() < 1024) {
+                typed_ += c;
+                if (!asking_->secret) {
+                    screen_->print(std::string(1, c));
+                }
+            }
+        }
+    }
+
+    std::string data_, bundle_;
+    TerminalScreen *screen_ = nullptr;
+    std::vector<mobile::Computer> computers_;
+    std::string publicKey_;
+    State state_ = State::Menu;
+    std::unique_ptr<ScriptedLink> menu_, demo_;
+    mobile::Launcher *launcher_ = nullptr;
+    std::unique_ptr<mobile::SshLink> ssh_;
+    std::size_t computer_ = 0;
+    std::optional<mobile::SshLink::Question> asking_;
+    std::string typed_;
+    std::function<void()> next_;
+    int attempts_ = 0;
+    Uint64 retryAt_ = 0;
+    bool wasConnected_ = false;
+};
+
+} // namespace
+
+int main(int argc, char **argv) {
+    TerminalWindowConfig config;
+    config.title = "matterm";
+#ifdef __ANDROID__
+    config.touchUi = true;
+    config.fontSize = 12;
+#endif
+    std::string data, bundle;
+    std::vector<MobileHost::Step> steps;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (arg == "--help" || arg == "-h") {
+            usage(std::cout, argv[0]);
+            return 0;
+        }
+        else if (arg == "--data" && i + 1 < argc) {
+            data = argv[++i];
+        }
+        else if (arg == "--bundle" && i + 1 < argc) {
+            bundle = argv[++i];
+        }
+        else if (arg == "--touch") {
+            config.touchUi = true;
+        }
+        else if (arg == "--smoke-test") {
+            config.hidden = true;
+        }
+        else if ((arg == "--type" || arg == "--expect") && i + 1 < argc) {
+            // Smoke-test steps; in --type, \r is Enter and \e Escape.
+            std::string text = argv[++i];
+            for (std::size_t at = 0; (at = text.find('\\', at)) != std::string::npos && at + 1 < text.size();) {
+                const char c = text[at + 1];
+                text.replace(at, 2, c == 'r' ? "\r" : c == 'e' ? "\x1b" : std::string(1, c));
+                ++at;
+            }
+            steps.push_back({arg == "--type", text});
+        }
+        else if (arg == "--font-size" && i + 1 < argc) {
+            const std::string_view value = argv[++i];
+            const auto end = value.data() + value.size();
+            if (std::from_chars(value.data(), end, config.fontSize).ptr != end || config.fontSize < 1 ||
+                config.fontSize > 128) {
+                std::cerr << "--font-size requires an integer from 1 to 128\n";
+                return 1;
+            }
+        }
+        else {
+            usage(std::cerr, argv[0]);
+            return 1;
+        }
+    }
+    try {
+        if (data.empty()) {
+#ifdef __ANDROID__
+            // The app's private storage: nothing else on the phone can read the key.
+            const char *internal = SDL_AndroidGetInternalStoragePath();
+            data = internal ? internal : ".";
+#else
+            std::unique_ptr<char, decltype(&SDL_free)> pref(SDL_GetPrefPath("matterm", "mobile"), SDL_free);
+            if (!pref) {
+                throw std::runtime_error(SDL_GetError());
+            }
+            data = pref.get();
+            while (!data.empty() && data.back() == '/') {
+                data.pop_back();
+            }
+#endif
+        }
+#ifdef __ANDROID__
+        if (bundle.empty()) {
+            bundle = "daemon"; // In the APK's assets.
+        }
+#endif
+        std::error_code ignored;
+        std::filesystem::create_directories(data, ignored);
+        config.font = applicationFontPath(nullptr);
+        MobileHost host(data, bundle);
+        host.steps = std::move(steps);
+        return runTerminalWindow(config, host);
+    }
+    catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+#ifdef __ANDROID__
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "matterm", error.what(), nullptr);
+#endif
+        return 1;
+    }
+}

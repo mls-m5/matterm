@@ -438,6 +438,23 @@ if(BUILD_TESTING)
     target_include_directories(sshconfighosts_test PRIVATE ${PROJECT_SOURCE_DIR}/src/frontend)
     add_test(NAME ssh_config_hosts COMMAND sshconfighosts_test)
 
+    add_executable(mobile_test mobile_test.cpp)
+    target_link_libraries(mobile_test PRIVATE mls_unit_test_main matterm::transport)
+    target_include_directories(mobile_test PRIVATE ${PROJECT_SOURCE_DIR}/src/mobile ${PROJECT_SOURCE_DIR}/src/frontend)
+    add_test(NAME mobile COMMAND mobile_test)
+
+    # The phone app's ssh link against an sshd of its own (test/mobile_ssh_e2e.cpp).
+    find_program(MATTERM_SSHD sshd PATHS /usr/sbin NO_DEFAULT_PATH)
+    find_program(MATTERM_SSH_KEYGEN ssh-keygen)
+    if(TARGET matterm-mobile-core AND TARGET matmux AND TARGET matterm-daemon AND MATTERM_SSHD AND MATTERM_SSH_KEYGEN)
+        add_executable(mobile_ssh_e2e mobile_ssh_e2e.cpp)
+        target_link_libraries(mobile_ssh_e2e PRIVATE matterm-mobile-core)
+        add_test(NAME mobile_ssh_e2e
+            COMMAND mobile_ssh_e2e ${CMAKE_CURRENT_BINARY_DIR}/mobile_ssh_e2e.work $<TARGET_FILE:matmux>
+                    $<TARGET_FILE:matterm-daemon>)
+        set_tests_properties(mobile_ssh_e2e PROPERTIES TIMEOUT 240)
+    endif()
+
     add_executable(scrollviewport_test
         scrollviewport_test.cpp
     )
