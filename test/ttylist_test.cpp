@@ -832,35 +832,35 @@ TEST_CASE("s sorts by name and back, and the chosen terminal stays chosen") {
 }
 
 TEST_CASE("--last picks the most recently used terminal, never this one") {
-    std::vector<ListEntry> entries = {aged("aaaaaaaa11", "old", 50000),
+    std::vector<ListEntry> terminals = {aged("aaaaaaaa11", "old", 50000),
                                       aged("bbbbbbbb22", "here", 0, 0, true),
                                       aged("cccccccc33", "phone", 0, 900, true)};
-    entries[1].thisTerminal = true;
-    const ListEntry *found = pickTerminal(entries, "");
+    terminals[1].thisTerminal = true;
+    const ListEntry *found = pickTerminal(terminals, "");
     EXPECT(found != nullptr);
     EXPECT_EQ(found->id, std::string("cccccccc33")); // In use elsewhere: taken over.
-    EXPECT(pickTerminal({entries[1]}, "") == nullptr);
+    EXPECT(pickTerminal({terminals[1]}, "") == nullptr);
     EXPECT(pickTerminal({}, "") == nullptr);
 }
 
 TEST_CASE("--attach NAME prefers a given name over a folder name, then the "
           "most recent") {
     mtd::SessionInfo folder = info("/home/u/work");
-    std::vector<ListEntry> entries = {
+    std::vector<ListEntry> terminals = {
         makeListEntry(entry("aaaaaaaa11"), &folder), // Shown as "work".
         aged("bbbbbbbb22", "work", 90000),
         aged("cccccccc33", "work", 1000),
         aged("dddddddd44", "other", 0, 0, true)};
-    entries[0].usedAgeMs = 0;
-    const ListEntry *named = pickTerminal(entries, "work");
+    terminals[0].usedAgeMs = 0;
+    const ListEntry *named = pickTerminal(terminals, "work");
     EXPECT(named != nullptr);
     EXPECT_EQ(named->id, std::string("cccccccc33"));
-    entries.erase(entries.begin() + 1, entries.begin() + 3);
-    const ListEntry *byFolder = pickTerminal(entries, "work");
+    terminals.erase(terminals.begin() + 1, terminals.begin() + 3);
+    const ListEntry *byFolder = pickTerminal(terminals, "work");
     EXPECT(byFolder != nullptr);
     EXPECT_EQ(byFolder->id, std::string("aaaaaaaa11"));
-    EXPECT(pickTerminal(entries, "nothing") == nullptr);
-    EXPECT(pickTerminal(entries, "Work") == nullptr); // Exact, case counts.
+    EXPECT(pickTerminal(terminals, "nothing") == nullptr);
+    EXPECT(pickTerminal(terminals, "Work") == nullptr); // Exact, case counts.
 }
 
 TEST_CASE("e names the chosen terminal: typed text, UTF-8 backspace, Enter "
