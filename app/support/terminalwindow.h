@@ -36,6 +36,11 @@ public:
     // Gives a new link from the host the terminal's size and the events, as the event loop does
     // after every tick (smoke tests that tick themselves).
     virtual void sync() = 0;
+    // Pastes the clipboard as if typed (bracketed when the program asked for it), through
+    // TerminalWindowHost::input first.
+    virtual void paste() = 0;
+    // Forgets everything shown: screen, history, modes and colours (another terminal comes).
+    virtual void reset() = 0;
 };
 
 class TerminalWindowHost {
@@ -62,6 +67,14 @@ public:
     virtual bool input(std::string_view) {
         return false;
     }
+    // The side menu: ≡ in the row of extra keys, a swipe from the left edge, or Ctrl+Shift+M.
+    virtual void menu() {}
+    // What to draw over the left of the terminal while the menu is open (null: nothing), and a
+    // tap on it (its column and row) or beside it (-1, -1). Keys go to input() meanwhile.
+    virtual const TerminalModel *overlay() const {
+        return nullptr;
+    }
+    virtual void overlayTap(int /*column*/, int /*row*/) {}
     // A phone's app went to the background, or came back.
     virtual void appState(bool /*foreground*/) {}
     // With TerminalWindowConfig::hidden: run instead of the event loop; the result is the exit

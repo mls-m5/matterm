@@ -98,11 +98,13 @@ the desktop too; the row of extra keys is `src/frontend/keybar.h`.
 
 ### Phase 2: ssh to the computer's daemon
 
-Built 2026-12-24, differently from the plan below: the app does not speak the daemon protocol over a
-forwarded socket; it runs `matmux --last` in an ssh PTY (src/mobile/sshlink.h), as the Termux script of
-way A does but inside the app. One terminal at a time on the phone (matmux switches), but it works with
-every matmux feature as it is, and a plain shell is the same code. Speaking the protocol (tabs and panes
-in the app, only the missed output after a reconnect) can come later on top of the same ssh session.
+Built 2026-12-24 as planned: the app speaks the daemon's protocol through ssh. Each connection to the
+daemon is a socket pair; the ssh connection's thread joins the other end to a `direct-streamlocal`
+channel to the daemon's socket (src/mobile/sshlink.h), so the desktop's client code (ClientSession,
+the control messages) runs unchanged on the GUI thread (src/mobile/daemonsession.h). A side menu
+(src/mobile/sidemenu.h; the owner chose it over a strip of tabs or a bottom sheet) lists the
+terminals; after a lost connection only the missed output comes. Two other ways remain per computer:
+`matmux --last` in an ssh PTY, and a plain shell. Ports are forwarded both ways (L and R) per computer.
 libssh 0.11 on mbedTLS 3.6 (or OpenSSL 3.0: `--crypto openssl`); keys, host keys, the jump host and
 installing matmux as planned. A password login offers to authorize the phone's key.
 
@@ -128,7 +130,8 @@ installing matmux as planned. A password login offers to authorize the phone's k
 
 Built 2026-12-24: back in the foreground the app probes the connection (a new channel must be answered
 within 4 seconds; also every 30 seconds while quiet); a lost connection is connected again at once and
-then with a growing pause, and `matmux --last` takes the terminal over. Keys typed meanwhile are not
+then with a growing pause, and the same terminal is attached again from its offset (with matmux,
+`matmux --last` takes it over). Keys typed meanwhile are not
 sent. Android's connectivity callback is not used.
 
 

@@ -23,18 +23,24 @@ bool inverse(const TerminalModel &model, std::size_t x, std::size_t y) {
 TEST_SUIT_BEGIN(Keybar)
 
 TEST_CASE("Columns are shared out evenly, the first keys taking the leftovers") {
-    EXPECT_EQ(Keybar::keyStart(0, 53), 0);
-    EXPECT_EQ(Keybar::keyStart(1, 53), 6); // 5 each, 3 left over.
-    EXPECT_EQ(Keybar::keyStart(3, 53), 18);
-    EXPECT_EQ(Keybar::keyStart(4, 53), 23);
-    EXPECT_EQ(Keybar::keyStart(10, 53), 53);
-    EXPECT(Keybar::keyAt(0, 53) == Key::Escape);
-    EXPECT(Keybar::keyAt(5, 53) == Key::Escape);
-    EXPECT(Keybar::keyAt(6, 53) == Key::Ctrl);
-    EXPECT(Keybar::keyAt(52, 53) == Key::PageDown);
-    EXPECT(!Keybar::keyAt(53, 53));
-    EXPECT(!Keybar::keyAt(-1, 53));
-    EXPECT(!Keybar::keyAt(3, 9)); // Too narrow for a key each.
+    EXPECT_EQ(Keybar::keyStart(0, 58), 0);
+    EXPECT_EQ(Keybar::keyStart(1, 58), 6); // 5 each, 3 left over.
+    EXPECT_EQ(Keybar::keyStart(3, 58), 18);
+    EXPECT_EQ(Keybar::keyStart(4, 58), 23);
+    EXPECT_EQ(Keybar::keyStart(11, 58), 58);
+    EXPECT(Keybar::keyAt(0, 58) == Key::Menu);
+    EXPECT(Keybar::keyAt(5, 58) == Key::Menu);
+    EXPECT(Keybar::keyAt(6, 58) == Key::Escape);
+    EXPECT(Keybar::keyAt(57, 58) == Key::PageDown);
+    EXPECT(!Keybar::keyAt(58, 58));
+    EXPECT(!Keybar::keyAt(-1, 58));
+    EXPECT(!Keybar::keyAt(3, 10)); // Too narrow for a key each.
+}
+
+TEST_CASE("The menu key sends nothing (the app opens its menu)") {
+    Keybar bar;
+    TerminalModes modes;
+    EXPECT(bar.press(Key::Menu, modes).empty());
 }
 
 TEST_CASE("Keys send what the keyboard's keys send") {
@@ -89,18 +95,18 @@ TEST_CASE("The drawing puts the labels in the middle row, latched keys reversed"
     Keybar bar;
     TerminalModes modes;
     bar.press(Key::Ctrl, modes);
-    TerminalModel model(50, Keybar::rows, 0);
+    TerminalModel model(55, Keybar::rows, 0);
     VtParser parser(model);
-    parser.feed(bar.drawing(50));
-    EXPECT_EQ(rowText(model, 0), std::string(50, ' '));
+    parser.feed(bar.drawing(55));
+    EXPECT_EQ(rowText(model, 0), std::string(55, ' '));
     EXPECT_EQ(rowText(model, 1),
-              std::string(" Esc Ctrl  Alt  Tab   *    *    *    *  PgUp PgDn "));
-    EXPECT_EQ(rowText(model, 2), std::string(50, ' '));
+              std::string("  *   Esc Ctrl  Alt  Tab   *    *    *    *  PgUp PgDn "));
+    EXPECT_EQ(rowText(model, 2), std::string(55, ' '));
     EXPECT(!model.cursor().visible);
-    EXPECT(inverse(model, 5, 0));
-    EXPECT(inverse(model, 7, 1));
-    EXPECT(!inverse(model, 4, 1));
-    EXPECT(!inverse(model, 10, 2));
+    EXPECT(inverse(model, 10, 0));
+    EXPECT(inverse(model, 12, 1));
+    EXPECT(!inverse(model, 9, 1));
+    EXPECT(!inverse(model, 15, 2));
 }
 
 TEST_SUIT_END

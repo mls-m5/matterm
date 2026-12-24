@@ -1,19 +1,32 @@
 # matterm on Android
 
 The app (`app/mobile/main.cpp`, docs/ANDROID_PLAN.md phases 1 to 3) logs in to your computers over ssh
-inside the app and runs `matmux` there, so the terminals live on the computer and the phone only shows
-them. When the connection is lost (the phone slept, the network changed) the app connects again by
-itself and comes back to the same terminal.
+inside the app and shows the terminals of matterm's daemon there, so they live on the computer and the
+phone only shows them. A side menu switches between them. When the connection is lost (the phone
+slept, the network changed) the app connects again by itself and comes back to the same terminal,
+getting only the output it missed.
 
 ## Using it
 
 It starts with the list of computers, typed like a shell:
 
-- `n` adds a computer: host (a name or an address), user, port, a jump host (`[user@]host[:port]`, or
-  none) and what to run: `m` matmux (the default) or `s` a plain shell (no terminals that stay, no
-  coming back). `e` edits one, `x` deletes one, a number connects.
-- `k` shows this phone's public key. The app makes an Ed25519 key the first time, in its own private
-  storage.
+- `n` adds a computer, asking field by field (Enter keeps what is in brackets):
+  - host (a name or an address), user, port;
+  - **jump host**: `[user@]host[:port]` of a computer to go through (ssh's ProxyJump), `-` for none.
+    The app logs in to the jump host with its own key (no password there: authorize the key on it
+    first, see below);
+  - what to run: `t` the computer's terminals in tabs (the default), `m` matmux in one terminal, `s` a
+    plain shell (no terminals that stay, no coming back);
+  - **ports to forward**, as ssh's `-L` and `-R`, separated by spaces: `L8080:localhost:80` makes the
+    phone's `localhost:8080` reach port 80 of the computer (open it in the phone's browser);
+    `R9000:localhost:8000` makes the computer's port 9000 reach port 8000 of the phone. `-` for none.
+    They work while the computer is connected.
+
+  `e` edits one, `x` deletes one, a number connects.
+- `k` shows this phone's public key and copies it, to paste where it is needed. The app makes an
+  Ed25519 key the first time, in its own private storage.
+- `i` takes a private key pasted in (OpenSSH format, no passphrase) instead of the app's own: paste it
+  with the side menu's Paste. It is not shown.
 - `d` runs the pretend system (the demo).
 
 Connecting the first time:
@@ -26,13 +39,25 @@ Connecting the first time:
 3. **matmux**: the app looks for it in `~/.local/share/matterm/bin`, then on `PATH`. When there is none
    and the computer is Linux x86_64, it offers to install its own copy of `matmux` and
    `matterm-daemon` there (the same place and names as `--daemon-install` and `tools/update-local.sh`).
-4. `matmux --last` runs: the most recently used terminal, or a new one. matmux's list (`Ctrl+B l`),
-   names and new terminals work as in any terminal. `Ctrl+B d` leaves matmux: back to the list, the
-   terminals keep running.
+4. The daemon starts there if it is not running (`matterm-daemon --ensure`, as `--daemon-host` does),
+   and the most recently used terminal shows (a new one when there is none). With `m`, `matmux --last`
+   runs instead (`Ctrl+B l` lists, `Ctrl+B d` leaves).
+
+**The side menu** (≡ at the left of the row of extra keys, a swipe from the left edge, or Ctrl+Shift+M
+on the desktop): the computer's terminals, most recently used first (tap one to show it), `+ New
+terminal`, then Paste (the clipboard, as if typed), Rename this terminal (the name shows in every
+list, also matmux's), End this terminal (a second tap ends its program), Disconnect (back to the list;
+the terminals keep running). On the list of computers it pastes. Arrows and Enter work in it too;
+Escape or a tap beside it closes it.
+
+**Authorizing the phone's key on a jump host:** add the jump host as a computer of its own with `s`
+(a plain shell) and connect once with its password: the app then offers to add its key there. Or copy
+the key with `k` and paste it into `~/.ssh/authorized_keys` on it.
 
 Escape (or Ctrl+C) stops a connection while it is being made. When the connection is lost, the app says
 so and connects again at once, then after 2, 4, 8 ... up to 30 seconds (Enter: now, Escape: stop);
-`matmux --last` takes the terminal over from the stale connection and shows it as it is now. Back from
+in tabs the same terminal is attached again from where its output stopped (the daemon sends only the
+rest), with `m` `matmux --last` takes it over and shows it as it is now. Back from
 the background, the app checks the connection at once (an answer within 4 seconds) instead of waiting
 for its next keepalive (every 30 seconds while quiet).
 
@@ -52,10 +77,10 @@ The phone's interface:
 `matterm-mobile` is the same app as a desktop program (built when libssh's development files are
 installed, apt `libssh-dev`); `--touch` gives it the phone's interface, `--data DIR` a folder of its
 own and `--bundle DIR` the programs to install (`DIR/manifest`: "name link file" per line). Its
-`--smoke-test` with `--type` and `--expect` steps drives it without a window. The ssh link itself is
+`--smoke-test` with `--type`, `--menu` and `--expect` steps drives it without a window. The ssh link itself is
 tested end to end against an sshd of the test's own (`mobile_ssh_e2e` in ctest): a shell, the host
-key, installing matmux, a lost connection, coming back with `--last`, and a computer that stops
-answering.
+key, installing matmux, a lost connection, coming back with `--last`, the daemon's protocol through
+ssh (listing, attaching, typing), ports forwarded both ways, and a computer that stops answering.
 
 ## Building the APK
 
@@ -116,9 +141,11 @@ Or copy the APK to the phone and open it there (Android asks to allow installing
 - The Back button: with the keyboard shown it hides the keyboard; without, it closes the app (SDL's
   default). The terminals stay on the computer.
 - Keys typed while the app connects again are not sent (they would go to a dead connection).
+- A local forward listens on the phone's 127.0.0.1 only; a remote one asks the computer for
+  `localhost` (sshd's GatewayPorts decides what else).
 - A network change is noticed by the keepalive or the next keys, not by Android's connectivity
   callback.
 - The key is in the app's private storage, not in the Android Keystore.
-- One terminal on the phone at a time; matmux switches between them (no tabs or panes in the app).
+- One terminal on the screen at a time (the side menu switches); no split panes on the phone.
 - If Android ends the app in the background, it starts again at the list; the terminal is still there
   (choose the computer: `--last`).

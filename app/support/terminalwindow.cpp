@@ -180,6 +180,15 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         backend.setViewport(
             area.terminal.x, area.terminal.y, area.terminal.w, area.terminal.h);
         backend.render(frame);
+        if (const TerminalModel *overlay = host.overlay()) {
+            const int width = std::min(area.terminal.w,
+                                       int(overlay->columns()) * backend.cellWidth() + backend.cellWidth() / 2);
+            backend.setViewport(area.terminal.x, area.terminal.y, width, area.terminal.h);
+            auto menu = overlay->frame(backend.cellHeight());
+            menu.palette = &defaultPalette;
+            backend.render(menu);
+            backend.drawRect({area.terminal.x + width, area.terminal.y, 2, area.terminal.h}, Rgb8{170, 170, 170});
+        }
         if (!area.bar.empty()) {
             backend.setViewport(area.bar.x, area.bar.y, area.bar.w, area.bar.h);
             const int columns = std::max(1, area.bar.w / backend.cellWidth());
@@ -210,10 +219,20 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         TerminalModel &terminal;
         std::function<void()> drawNow;
         std::function<void()> attachNow;
+        std::function<void()> pasteNow;
+        std::function<void()> resetNow;
         Screen(VtParser &p, TerminalModel &m, std::function<void()> d, std::function<void()> a)
             : parser(p), terminal(m), drawNow(std::move(d)), attachNow(std::move(a)) {}
         void sync() override {
             attachNow();
+        }
+        void paste() override {
+            if (pasteNow) {
+                pasteNow();
+            }
+        }
+        void reset() override {
+            resetNow();
         }
         void print(std::string_view bytes) override {
             parser.feed(bytes);
@@ -235,6 +254,12 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         frame.palette = &palette;
         draw(frame);
     }, attach);
+    screen.resetNow = [&] {
+        parser.feed("\x1b" "c");
+        model.reset();
+        palette = defaultPalette;
+        title = config.title;
+    };
     host.start(screen);
     attach();
     if (config.hidden) {
@@ -260,6 +285,12 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         }
         if (host.input(bytes) || (attached && attached->sendInput(bytes))) {
             model.followTail();
+        }
+    };
+    screen.pasteNow = [&] {
+        std::unique_ptr<char, decltype(&SDL_free)> clipboard(SDL_GetClipboardText(), SDL_free);
+        if (clipboard && SDL_strlen(clipboard.get()) <= 1024 * 1024) {
+            send(InputEncoder::paste(clipboard.get(), parser.modes()));
         }
     };
     const auto mouseTracking = [&] {
@@ -300,7 +331,8 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
     // same gestures in the browser client.
     TouchGesture touch;
     double touchRows = 0; // Scrolled rows not sent yet as keys or wheel steps.
-    std::optional<SDL_FingerID> barFinger;
+    std::optional<SDL_FingerID> barFinger, menuFinger, edgeFinger;
+    double edgeX = 0;
     int fingerX = 0, fingerY = 0; // Window units.
     // One finger dragged `rows` text rows (positive: down, like wheel up).
     const auto touchScroll = [&](double rows) {
@@ -444,6 +476,40 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         const double scaleX = width > 0 ? double(drawableWidth) / width : 1;
         const double scaleY = height > 0 ? double(drawableHeight) / height : 1;
         const bool onBar = !area.bar.empty() && y * scaleY >= area.bar.y;
+        // The menu is open: a tap picks in it (or beside it, closing it); nothing else.
+        if (host.overlay() && !onBar && !barFinger) {
+            if (event.type == SDL_FINGERDOWN && !menuFinger) {
+                menuFinger = id;
+            }
+            else if (event.type == SDL_FINGERUP && menuFinger && *menuFinger == id) {
+                menuFinger.reset();
+                const TerminalModel *overlay = host.overlay();
+                const int column = int(x * scaleX) / std::max(1, backend.cellWidth());
+                const int row = int(y * scaleY - area.terminal.y) / std::max(1, backend.cellHeight());
+                if (overlay && column < int(overlay->columns())) {
+                    host.overlayTap(column, row);
+                }
+                else {
+                    host.overlayTap(-1, -1);
+                }
+            }
+            return true;
+        }
+        // A swipe from the left edge opens the menu.
+        if (event.type == SDL_FINGERDOWN && !onBar && x * scaleX < backend.cellWidth() * 2) {
+            edgeFinger = id;
+            edgeX = x * scaleX;
+        }
+        else if (event.type == SDL_FINGERMOTION && edgeFinger && *edgeFinger == id &&
+                 x * scaleX - edgeX > backend.cellWidth() * 4) {
+            edgeFinger.reset();
+            applyTouch(touch.cancel());
+            host.menu();
+            return true;
+        }
+        else if (event.type == SDL_FINGERUP && edgeFinger && *edgeFinger == id) {
+            edgeFinger.reset();
+        }
         if (event.type == SDL_FINGERDOWN && onBar && !touch.active() &&
             !barFinger) {
             barFinger = id;
@@ -456,7 +522,10 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
                     std::max(1, area.bar.w / backend.cellWidth());
                 const auto key = Keybar::keyAt(
                     int(x * scaleX) / backend.cellWidth(), columns);
-                if (onBar && key) {
+                if (onBar && key == Keybar::Key::Menu) {
+                    host.menu();
+                }
+                else if (onBar && key) {
                     send(keybar.press(*key, modes()));
                 }
             }
@@ -505,6 +574,25 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
                 else if (!mod.control) {
                     send(touchUi ? keybar.text(event.text.text)
                                  : InputEncoder::text(event.text.text, mod.alt));
+                }
+            }
+            else if (host.overlay() && (event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP ||
+                                        event.type == SDL_MOUSEMOTION)) {
+                // The menu is open: a click picks in it, or beside it to close it.
+                if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT) {
+                    int width = 0, height = 0, drawableWidth = 0, drawableHeight = 0;
+                    SDL_GetWindowSize(window.get(), &width, &height);
+                    SDL_GetRendererOutputSize(SDL_GetRenderer(window.get()), &drawableWidth, &drawableHeight);
+                    const int x = width > 0 ? event.button.x * drawableWidth / width : 0;
+                    const int y = height > 0 ? event.button.y * drawableHeight / height : 0;
+                    const int column = x / std::max(1, backend.cellWidth());
+                    const int row = y / std::max(1, backend.cellHeight());
+                    if (column < int(host.overlay()->columns())) {
+                        host.overlayTap(column, row);
+                    }
+                    else {
+                        host.overlayTap(-1, -1);
+                    }
                 }
             }
             else if (event.type == SDL_MOUSEBUTTONDOWN && mouseTracking() &&
@@ -654,6 +742,9 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
                 const auto key = event.key.keysym.sym;
                 if (mod.control && mod.shift && key == SDLK_q) {
                     quit = true;
+                }
+                else if (mod.control && mod.shift && key == SDLK_m) {
+                    host.menu();
                 }
                 else if (mod.control && mod.shift && key == SDLK_v) {
                     if (!event.key.repeat) {

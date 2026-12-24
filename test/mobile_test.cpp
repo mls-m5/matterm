@@ -4,6 +4,7 @@
 #include "computers.h"
 #include "launcher.h"
 #include "remotescript.h"
+#include "sidemenu.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -44,6 +45,22 @@ Computer sample() {
 
 std::string type(Launcher &launcher, const std::string &keys) {
     return launcher.input(keys).output;
+}
+} // namespace
+
+namespace {
+SideMenu tabsMenu() {
+    SideMenu menu;
+    SideMenu::Content c;
+    c.title = "work";
+    c.tabs = true;
+    c.connected = true;
+    c.terminals = {{"a", "vim", ""}, {"b", "build", "5m ago"}};
+    c.current = "a";
+    c.currentName = "vim";
+    menu.set(c);
+    menu.opened();
+    return menu;
 }
 } // namespace
 
@@ -272,6 +289,68 @@ TEST_CASE("A version 1 file (no forwards) is still read") {
     const auto back = parseComputers("matterm-computer-1\tw\th\t22\tme\t\tmatmux\n");
     EXPECT_EQ(back.size(), std::size_t(1));
     EXPECT(back[0].mode == Computer::Mode::Matmux && back[0].forwards.empty());
+}
+
+
+TEST_CASE("The side menu lists the terminals, the shown one marked, then the actions") {
+    auto menu = tabsMenu();
+    const auto text = menu.drawing(30, 12);
+    EXPECT(text.find("▶ vim") != std::string::npos);
+    EXPECT(text.find("build  5m ago") != std::string::npos);
+    EXPECT(text.find("+ New terminal") != std::string::npos);
+    EXPECT(text.find("Disconnect") != std::string::npos);
+    auto choice = menu.tap(SideMenu::top + 1);
+    EXPECT(choice && choice->action == SideMenu::Action::Switch && choice->id == "b");
+    choice = menu.tap(SideMenu::top + 2);
+    EXPECT(choice && choice->action == SideMenu::Action::New);
+    EXPECT(!menu.tap(SideMenu::top + 3)); // The blank row.
+    choice = menu.tap(-1);
+    EXPECT(choice && choice->action == SideMenu::Action::Close);
+}
+
+TEST_CASE("Ending a terminal takes a second tap") {
+    auto menu = tabsMenu();
+    const int end = SideMenu::top + 6; // vim, build, new, blank, paste, rename, end.
+    EXPECT(!menu.tap(end));
+    EXPECT(menu.drawing(30, 12).find("Tap again to end it") != std::string::npos);
+    const auto choice = menu.tap(end);
+    EXPECT(choice && choice->action == SideMenu::Action::End);
+}
+
+TEST_CASE("Renaming edits the current name and Enter gives it") {
+    auto menu = tabsMenu();
+    EXPECT(!menu.tap(SideMenu::top + 5));
+    EXPECT(menu.renaming());
+    EXPECT(menu.drawing(30, 12).find("Name: vim_") != std::string::npos);
+    menu.key("\x7f\x7f\x7f");
+    menu.key("editor");
+    const auto choice = menu.key("\r");
+    EXPECT(choice && choice->action == SideMenu::Action::Rename && choice->id == "a" && choice->text == "editor");
+    EXPECT(!menu.renaming());
+}
+
+TEST_CASE("Arrows move over the rows (not the blank one), Enter chooses, Escape closes") {
+    auto menu = tabsMenu();
+    menu.key("\x1b[B");
+    menu.key("\x1b[B");
+    menu.key("\x1b[B"); // Past the blank row to Paste.
+    const auto choice = menu.key("\r");
+    EXPECT(choice && choice->action == SideMenu::Action::Paste);
+    const auto closed = menu.key("\x1b");
+    EXPECT(closed && closed->action == SideMenu::Action::Close);
+}
+
+TEST_CASE("Without a connection the menu only pastes") {
+    SideMenu menu;
+    SideMenu::Content c;
+    c.title = "matterm";
+    menu.set(c);
+    menu.opened();
+    const auto text = menu.drawing(30, 8);
+    EXPECT(text.find("Paste") != std::string::npos);
+    EXPECT(text.find("Disconnect") == std::string::npos);
+    const auto choice = menu.tap(SideMenu::top);
+    EXPECT(choice && choice->action == SideMenu::Action::Paste);
 }
 
 TEST_SUIT_END

@@ -4,17 +4,23 @@
 // connection is lost (the phone slept, the network changed) the app connects again by itself and
 // `matmux --last` comes back to the same terminal. The pretend system is there too (d).
 #include "computers.h"
+#include "daemonsession.h"
 #include "fontpath.h"
 #include "launcher.h"
 #include "scriptedlink.h"
 #include "scriptedprogram.h"
+#include "sidemenu.h"
 #include "sshlink.h"
 #include "terminalmodel.h"
 #include "terminalwindow.h"
+#include "vtparser.h"
 
 #include <SDL.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <ctime>
+#include <sys/stat.h>
 #include <charconv>
 #include <chrono>
 #include <filesystem>
@@ -40,7 +46,8 @@ void usage(std::ostream &out, const char *program) {
            "  --touch             The phone's interface (always on on Android).\n"
            "  --font-size PIXELS  Font size, 1..128 (default: 18; on a phone 12, in\n"
            "                      density-independent pixels).\n"
-           "  --smoke-test        Hidden-window self-test, then exit; with --type TEXT and\n"
+           "  --smoke-test        Hidden-window self-test, then exit; with --type TEXT,\n"
+           "                      --menu ROW-TEXT (taps it in the side menu) and\n"
            "                      --expect TEXT steps (\\r: Enter, \\e: Escape) it drives the app.\n";
 }
 
@@ -113,7 +120,8 @@ public:
         case State::Demo:
             return demo_.get();
         case State::Ssh:
-            return ssh_.get();
+            // In tabs the keys go to the terminal shown; ssh itself carries only streams.
+            return tabs() ? static_cast<TerminalLink *>(terminal_.get()) : ssh_.get();
         case State::Waiting:
             return nullptr;
         }
@@ -134,12 +142,24 @@ public:
         else if (state_ == State::Ssh) {
             wasConnected_ = wasConnected_ || ssh_->connected();
             ssh_->poll();
+            if (terminal_) {
+                terminal_->tick();
+                if (!terminal_->id().empty()) {
+                    currentId_ = terminal_->id();
+                }
+            }
+            // By index: an answer may ask the next question (calls_ grows meanwhile).
+            for (std::size_t i = 0; i < calls_.size(); ++i) {
+                calls_[i]->poll();
+            }
+            calls_.erase(std::remove_if(calls_.begin(), calls_.end(), [](const auto &c) { return c->finished(); }),
+                         calls_.end());
         }
         else if (state_ == State::Waiting && now >= retryAt_) {
             connect(true);
         }
         // What a link's callback decided, done now that no callback runs.
-        if (next_) {
+        while (next_) {
             auto step = std::move(next_);
             next_ = {};
             step();
@@ -153,7 +173,7 @@ public:
         if (state_ == State::Demo) {
             return demo_->nextDeadline().has_value();
         }
-        return state_ == State::Ssh && ssh_->pending();
+        return state_ == State::Ssh && (ssh_->pending() || !calls_.empty());
     }
     bool running() const override {
         return true;
@@ -162,6 +182,16 @@ public:
     void exited(int code) override {
         if (state_ == State::Demo) {
             next_ = [this] { showMenu(""); };
+        }
+        else if (state_ == State::Ssh && tabs()) {
+            // The program in the terminal shown ended: show the most recent other one (or a new
+            // one when it was the last).
+            const std::string ended = currentId_;
+            next_ = [this, ended] {
+                dropTerminal();
+                currentId_.clear();
+                refreshList(ended);
+            };
         }
         else if (state_ == State::Ssh) {
             // matmux ended: Ctrl+B d, or its last terminal closed. Not a lost connection.
@@ -176,16 +206,28 @@ public:
         if (state_ != State::Ssh) {
             return;
         }
-        const std::string why(reason);
-        if (ssh_->lost() && wasConnected_) {
-            next_ = [this, why] { lostConnection(why); };
+        if (tabs()) {
+            // The terminal's stream ended while the ssh connection lives: the daemon went away.
+            const std::string why(reason);
+            next_ = [this, why] {
+                if (ssh_ && !ssh_->lost() && ssh_->connected()) {
+                    dropTerminal();
+                    say("The terminal's connection ended (" + why + "). Choose one in the menu (≡).");
+                }
+            };
+            return;
         }
-        else {
-            next_ = [this, why] { showMenu(why); };
-        }
+        sshClosed(std::string(reason));
     }
 
     bool input(std::string_view bytes) override {
+        if (menuOpen_) {
+            if (const auto choice = sideMenu_.key(bytes)) {
+                choose(*choice);
+            }
+            drawMenu();
+            return true;
+        }
         if (state_ == State::Waiting) {
             if (bytes == "\x1b" || bytes == "\x03") {
                 showMenu("Stopped connecting again.");
@@ -209,7 +251,28 @@ public:
             }
             return true; // Nothing to type into yet.
         }
-        return false;
+        return tabs() && !terminal_; // Between terminals: nowhere to type.
+    }
+
+    void menu() override {
+        menuOpen_ = !menuOpen_;
+        if (menuOpen_) {
+            updateMenu();
+            sideMenu_.opened();
+            if (tabs() && ssh_ && ssh_->connected()) {
+                refreshList({}, false); // The list as it is now (other clients may have changed it).
+            }
+            drawMenu();
+        }
+    }
+    const TerminalModel *overlay() const override {
+        return menuOpen_ ? menuModel_.get() : nullptr;
+    }
+    void overlayTap(int, int row) override {
+        if (const auto choice = sideMenu_.tap(row)) {
+            choose(*choice);
+        }
+        drawMenu();
     }
 
     void appState(bool foreground) override {
@@ -226,17 +289,17 @@ public:
         }
     }
 
-    // The smoke test: the list appears; then the steps given with --type and --expect, in order
-    // (keys typed as on the keyboard; text waited for on the screen, up to 30 s each).
+    // The smoke test: the list appears; then the steps given with --type, --expect and --menu,
+    // in order (keys typed as on the keyboard; text waited for on the screen, up to 30 s each; a
+    // row of the side menu tapped, opening it first).
     struct Step {
-        bool type = false;
+        enum class Kind { Type, Expect, Menu } kind = Kind::Type;
         std::string text;
     };
     std::vector<Step> steps;
 
     std::optional<int> smoke(TerminalScreen &screen) override {
-        const auto screenText = [&] {
-            const auto &model = screen.model();
+        const auto textOf = [](const TerminalModel &model) {
             std::string text;
             for (std::size_t y = 0; y < model.rows(); ++y) {
                 for (std::size_t x = 0; x < model.columns(); ++x) {
@@ -246,6 +309,9 @@ public:
                 text.push_back('\n');
             }
             return text;
+        };
+        const auto screenText = [&] {
+            return textOf(screen.model()) + (menuOpen_ ? textOf(*menuModel_) : std::string());
         };
         const auto frame = [&] {
             tick();
@@ -259,11 +325,33 @@ public:
             throw std::runtime_error("mobile smoke: no list of computers:\n" + screenText());
         }
         for (const auto &step : steps) {
-            if (step.type) {
+            if (step.kind == Step::Kind::Type) {
                 if (!input(step.text) && link()) {
                     link()->sendInput(step.text);
                 }
                 frame();
+                continue;
+            }
+            if (step.kind == Step::Kind::Menu) {
+                if (!menuOpen_) {
+                    menu();
+                }
+                // The row whose text has step.text.
+                const auto text = textOf(*menuModel_);
+                int row = 0;
+                bool found = false;
+                for (std::size_t at = 0, end; (end = text.find('\n', at)) != std::string::npos; at = end + 1, ++row) {
+                    if (text.substr(at, end - at).find(step.text) != std::string::npos) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    throw std::runtime_error("mobile smoke: no \"" + step.text + "\" in the menu:\n" + text);
+                }
+                overlayTap(0, row);
+                frame();
+                std::cout << "tapped: " << step.text << "\n";
                 continue;
             }
             const auto deadline = SDL_GetTicks64() + 30000;
@@ -286,6 +374,10 @@ private:
     std::string path(const char *name) const {
         return data_ + "/" + name;
     }
+    bool tabs() const {
+        return (state_ == State::Ssh || state_ == State::Waiting) && computer_ < computers_.size() &&
+               computers_[computer_].mode == mobile::Computer::Mode::Tabs;
+    }
 
     std::unique_ptr<ScriptedLink> program(std::unique_ptr<ScriptedLink::Program> program) {
         const auto begin = std::chrono::steady_clock::now();
@@ -301,14 +393,20 @@ private:
 
     // Back to the list: whatever ran left its modes (alternate screen, mouse), so reset first.
     void showMenu(const std::string &notice) {
+        dropTerminal();
+        calls_.clear();
         ssh_.reset();
         demo_.reset();
         asking_.reset();
-        screen_->print("\x1b" "c");
+        currentId_.clear();
+        resumeOffset_ = 0;
+        terminals_.clear();
+        screen_->reset();
         auto launcher = std::make_unique<mobile::Launcher>(computers_, publicKey_, notice);
         launcher_ = launcher.get();
         menu_ = program(std::move(launcher));
         state_ = State::Menu;
+        menuOpen_ = false;
     }
 
     void handle(const mobile::Launcher::Request &request) {
@@ -319,6 +417,13 @@ private:
                 next_ = [this] { showMenu("Could not save the list in " + data_ + "."); };
             }
         }
+        else if (request.kind == Kind::CopyKey) {
+            SDL_SetClipboardText(publicKey_.c_str());
+        }
+        else if (request.kind == Kind::ImportKey) {
+            const std::string text = request.text;
+            next_ = [this, text] { importKey(text); };
+        }
         else if (request.kind == Kind::Demo) {
             next_ = [this] {
                 fakeos::Config pretend;
@@ -327,7 +432,7 @@ private:
                 pretend.seed = std::uint64_t(SDL_GetTicks64());
                 pretend.unixTime = std::int64_t(std::time(nullptr));
                 pretend.revealCharsPerSecond = 1250;
-                screen_->print("\x1b" "c");
+                screen_->reset();
                 demo_ = program(std::make_unique<fakeos::ScriptedProgram>(pretend));
                 state_ = State::Demo;
             };
@@ -339,13 +444,34 @@ private:
         }
     }
 
+    // A pasted private key instead of the app's own, after it proved readable.
+    void importKey(const std::string &text) {
+        const std::string candidate = path("id_ed25519.import");
+        std::string error;
+        if (!writeFile(candidate, text)) {
+            showMenu("Could not keep the key.");
+            return;
+        }
+        ::chmod(candidate.c_str(), 0600);
+        const auto line = mobile::publicKeyOf(candidate, "matterm-phone", error);
+        if (line.empty()) {
+            std::remove(candidate.c_str());
+            showMenu("Not imported: " + error + ".");
+            return;
+        }
+        std::rename(candidate.c_str(), path("id_ed25519").c_str());
+        publicKey_ = line;
+        showMenu("Imported. This phone's key is now " + line.substr(0, std::min<std::size_t>(line.size(), 40)) +
+                 "...");
+    }
+
     void connect(bool again) {
         menu_.reset();
         launcher_ = nullptr;
         asking_.reset();
         wasConnected_ = false;
         if (!again) {
-            screen_->print("\x1b" "c");
+            screen_->reset();
         }
         mobile::SshSetup setup;
         setup.computer = computers_[computer_];
@@ -360,10 +486,252 @@ private:
             typed_.clear();
             screen_->print("\r\n" + question.text);
         };
+        if (tabsFor(computer_)) {
+            // The terminals come through the daemon's protocol: the ssh link reports only how the
+            // connection itself ends.
+            TerminalLink::Events events;
+            events.closed = [this](std::string_view reason) {
+                const std::string why(reason);
+                next_ = [this, why] { sshClosed(why); };
+            };
+            ssh_->setEvents(std::move(events));
+            ssh_->onDaemon = [this](const std::string &) {
+                next_ = [this] {
+                    if (!currentId_.empty()) {
+                        openTerminal(currentId_, resumeOffset_); // Back after a lost connection.
+                    }
+                    else {
+                        refreshList({});
+                    }
+                };
+            };
+        }
         state_ = State::Ssh;
     }
 
+    bool tabsFor(std::size_t index) const {
+        return index < computers_.size() && computers_[index].mode == mobile::Computer::Mode::Tabs;
+    }
+
+    void sshClosed(const std::string &why) {
+        if (ssh_ && ssh_->lost() && wasConnected_) {
+            lostConnection(why);
+        }
+        else {
+            showMenu(why);
+        }
+    }
+
+    // The terminals there, most recently used first, for the menu. `show`: when nothing is shown,
+    // show the most recent one that is not `skip` (or a new one when there is none).
+    void refreshList(const std::string &skip, bool show = true) {
+        const int fd = ssh_ ? ssh_->openStream() : -1;
+        if (fd < 0) {
+            return;
+        }
+        calls_.push_back(std::make_unique<mobile::ControlCall>(
+            fd, mtd::ListSessions{}, [this, skip, show](std::optional<mtd::ControlReply> reply, const mtd::ControlWelcome &welcome) {
+                const auto *list = reply ? std::get_if<mtd::SessionList>(&*reply) : nullptr;
+                if (!list) {
+                    say("The daemon did not list its terminals.");
+                    return;
+                }
+                std::vector<Entry> entries;
+                for (const auto &s : list->sessions) {
+                    entries.push_back({s.id, s.name, {}, {}, s.attached});
+                }
+                const auto version = mtd::versionFromWelcome(welcome.build, welcome.version);
+                if (version.additive >= 5 && !entries.empty()) {
+                    details(std::move(entries), version.additive >= 7, skip, show);
+                }
+                else {
+                    listed(std::move(entries), skip, show);
+                }
+            }));
+    }
+
+    struct Entry {
+        std::string id, name, place;
+        std::optional<std::uint64_t> usedAgeMs;
+        bool attached = false;
+    };
+
+    // Where each terminal is and when it was last used (up to 16 of them).
+    void details(std::vector<Entry> entries, bool usedAge, const std::string &skip, bool show) {
+        const int fd = ssh_ ? ssh_->openStream() : -1;
+        if (fd < 0) {
+            return;
+        }
+        mtd::GetSessionDetails request;
+        for (std::size_t i = 0; i < entries.size() && i < mtd::kMaxDetailIds; ++i) {
+            request.ids.push_back(entries[i].id);
+        }
+        request.includeUsedAge = usedAge;
+        calls_.push_back(std::make_unique<mobile::ControlCall>(
+            fd, request,
+            [this, entries = std::move(entries), skip, show](std::optional<mtd::ControlReply> reply,
+                                                             const mtd::ControlWelcome &) mutable {
+                if (const auto *d = reply ? std::get_if<mtd::SessionDetails>(&*reply) : nullptr) {
+                    for (const auto &row : d->rows) {
+                        for (auto &e : entries) {
+                            if (e.id == row.id) {
+                                const auto slash = row.cwd.rfind('/');
+                                e.place = !row.command.empty() && row.foregroundBusy.value_or(false)
+                                              ? row.command[0].substr(row.command[0].rfind('/') + 1)
+                                          : slash == std::string::npos || slash + 1 == row.cwd.size()
+                                              ? row.cwd
+                                              : row.cwd.substr(slash + 1);
+                                e.usedAgeMs = row.usedAgeMs;
+                            }
+                        }
+                    }
+                }
+                listed(std::move(entries), skip, show);
+            }));
+    }
+
+    void listed(std::vector<Entry> entries, const std::string &skip, bool show) {
+        std::stable_sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+            return a.usedAgeMs.value_or(~0ull) < b.usedAgeMs.value_or(~0ull);
+        });
+        terminals_ = entries;
+        updateMenu();
+        if (menuOpen_) {
+            drawMenu();
+        }
+        if (!show || terminal_) {
+            return;
+        }
+        for (const auto &e : entries) {
+            if (e.id != skip) {
+                openTerminal(e.id, 0);
+                return;
+            }
+        }
+        openTerminal({}, 0); // None: a new one.
+    }
+
+    // Shows terminal `id` (a new one when empty); after a lost connection, from `offset` on.
+    void openTerminal(const std::string &id, std::uint64_t offset) {
+        const int fd = ssh_ ? ssh_->openStream() : -1;
+        if (fd < 0) {
+            dropTerminal();
+            return;
+        }
+        // The new one before the old one goes: the window tells links apart by address.
+        auto fresh = std::make_unique<mobile::DaemonTerminal>(fd, id, offset, screen_->columns(), screen_->rows(),
+                                                              [this] { screen_->reset(); });
+        dropTerminal();
+        if (offset == 0) {
+            screen_->reset();
+        }
+        resumeOffset_ = offset;
+        currentId_ = id;
+        terminal_ = std::move(fresh);
+        updateMenu();
+    }
+
+    // Lets go of the terminal shown; it keeps running in the daemon. Its events go nowhere from
+    // now on (its connection closing is not the next terminal's).
+    void dropTerminal() {
+        if (terminal_) {
+            resumeOffset_ = terminal_->receivedOffset();
+            terminal_->setEvents({});
+            terminal_->detach();
+            terminal_.reset();
+        }
+    }
+
+    // The menu's content for what is on now.
+    void updateMenu() {
+        mobile::SideMenu::Content c;
+        c.connected = state_ == State::Ssh && ssh_ && ssh_->connected();
+        c.tabs = tabs();
+        c.title = state_ == State::Menu ? "matterm" : computer_ < computers_.size() ? computers_[computer_].name : "matterm";
+        c.current = currentId_;
+        for (const auto &e : terminals_) {
+            std::string label = !e.name.empty() ? e.name : !e.place.empty() ? e.place : "terminal";
+            std::string detail = e.id == currentId_                ? ""
+                                 : e.attached                         ? "open elsewhere"
+                                 : e.usedAgeMs && *e.usedAgeMs > 0 ? shortAgo(*e.usedAgeMs)
+                                                                      : "";
+            c.terminals.push_back({e.id, label, detail});
+            if (e.id == currentId_) {
+                c.currentName = e.name;
+            }
+        }
+        if (!currentId_.empty() && std::none_of(terminals_.begin(), terminals_.end(),
+                                                [&](const Entry &e) { return e.id == currentId_; })) {
+            c.terminals.insert(c.terminals.begin(), {currentId_, "this terminal", "new"});
+        }
+        sideMenu_.set(std::move(c));
+    }
+
+    static std::string shortAgo(std::uint64_t ms) {
+        return mobile::shortAge(ms) + " ago";
+    }
+
+    void drawMenu() {
+        const int columns = std::max(16, std::min(40, screen_->columns() * 3 / 4));
+        const int rows = std::max(4, screen_->rows());
+        if (!menuModel_ || int(menuModel_->columns()) != columns || int(menuModel_->rows()) != rows) {
+            menuParser_.reset();
+            menuModel_ = std::make_unique<TerminalModel>(std::size_t(columns), std::size_t(rows), 0);
+            menuParser_ = std::make_unique<VtParser>(*menuModel_);
+        }
+        menuParser_->feed(sideMenu_.drawing(columns, rows));
+    }
+
+    void choose(const mobile::SideMenu::Choice &choice) {
+        using Action = mobile::SideMenu::Action;
+        switch (choice.action) {
+        case Action::Close:
+            menuOpen_ = false;
+            break;
+        case Action::Paste:
+            menuOpen_ = false;
+            screen_->paste();
+            break;
+        case Action::Switch:
+            menuOpen_ = false;
+            if (choice.id != currentId_) {
+                openTerminal(choice.id, 0);
+            }
+            break;
+        case Action::New:
+            menuOpen_ = false;
+            openTerminal({}, 0);
+            break;
+        case Action::Rename:
+            rename(choice.id, choice.text);
+            break;
+        case Action::End:
+            menuOpen_ = false;
+            if (terminal_) {
+                terminal_->close(); // The program ends; exited() then shows another terminal.
+            }
+            break;
+        case Action::Disconnect:
+            menuOpen_ = false;
+            next_ = [this] { showMenu("Disconnected."); };
+            break;
+        }
+    }
+
+    void rename(const std::string &id, const std::string &name) {
+        const int fd = ssh_ ? ssh_->openStream() : -1;
+        if (fd < 0 || id.empty() || !mtd::validTerminalName(name)) {
+            return;
+        }
+        calls_.push_back(std::make_unique<mobile::ControlCall>(
+            fd, mtd::SetName{id, name}, [this](std::optional<mtd::ControlReply>, const mtd::ControlWelcome &) {
+                refreshList({}, false);
+            }));
+    }
+
     void lostConnection(const std::string &why) {
+        dropTerminal(); // Keeps the offset: only what was missed comes after connecting again.
+        calls_.clear();
         ssh_.reset();
         ++attempts_;
         const int seconds = std::min(30, 1 << std::min(attempts_, 5));
@@ -372,8 +740,7 @@ private:
         screen_->print("\x1b[0m\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\r\n");
         say(why);
         say(attempts_ == 1 ? "Connecting again ..."
-                           : "Connecting again in " + std::to_string(seconds) +
-                                 " s (Enter: now, Escape: stop).");
+                           : "Connecting again in " + std::to_string(seconds) + " s (Enter: now, Escape: stop).");
     }
 
     // The last `count` lines with text on the screen, each ending in a line break.
@@ -451,6 +818,17 @@ private:
     int attempts_ = 0;
     Uint64 retryAt_ = 0;
     bool wasConnected_ = false;
+    // Tabs: the terminal shown, the questions out to the daemon, its terminals.
+    std::unique_ptr<mobile::DaemonTerminal> terminal_;
+    std::string currentId_;
+    std::uint64_t resumeOffset_ = 0;
+    std::vector<std::unique_ptr<mobile::ControlCall>> calls_;
+    std::vector<Entry> terminals_;
+    // The side menu, drawn as a terminal of its own over the left of the screen.
+    mobile::SideMenu sideMenu_;
+    bool menuOpen_ = false;
+    std::unique_ptr<TerminalModel> menuModel_;
+    std::unique_ptr<VtParser> menuParser_;
 };
 
 } // namespace
@@ -482,6 +860,9 @@ int main(int argc, char **argv) {
         else if (arg == "--smoke-test") {
             config.hidden = true;
         }
+        else if (arg == "--menu" && i + 1 < argc) {
+            steps.push_back({MobileHost::Step::Kind::Menu, argv[++i]});
+        }
         else if ((arg == "--type" || arg == "--expect") && i + 1 < argc) {
             // Smoke-test steps; in --type, \r is Enter and \e Escape.
             std::string text = argv[++i];
@@ -490,7 +871,7 @@ int main(int argc, char **argv) {
                 text.replace(at, 2, c == 'r' ? "\r" : c == 'e' ? "\x1b" : std::string(1, c));
                 ++at;
             }
-            steps.push_back({arg == "--type", text});
+            steps.push_back({arg == "--type" ? MobileHost::Step::Kind::Type : MobileHost::Step::Kind::Expect, text});
         }
         else if (arg == "--font-size" && i + 1 < argc) {
             const std::string_view value = argv[++i];

@@ -74,6 +74,17 @@ std::string ensureIdentity(const std::string &identity, const std::string &comme
     return line;
 }
 
+std::string publicKeyOf(const std::string &file, const std::string &comment, std::string &error) {
+    ssh_key key = nullptr;
+    if (ssh_pki_import_privkey_file(file.c_str(), nullptr, nullptr, nullptr, &key) != SSH_OK) {
+        error = "not a private key without a passphrase (remove one with ssh-keygen -p)";
+        return {};
+    }
+    auto line = keyLine(key, comment, error);
+    ssh_key_free(key);
+    return line;
+}
+
 struct SshLink::Shared {
     std::mutex mutex;
     std::condition_variable wake;

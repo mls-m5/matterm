@@ -1,7 +1,7 @@
 #pragma once
 
 // The row of extra keys under the terminal on a phone (docs/ANDROID_PLAN.md, phase 1): the keys a
-// soft keyboard lacks. Free of SDL so it can be unit-tested; the frontend draws it as a small
+// soft keyboard lacks, and ≡ for the app's side menu. Free of SDL so it can be unit-tested; the frontend draws it as a small
 // terminal of its own (drawing()) and asks which key a column is (keyAt()).
 //
 // Ctrl and Alt latch: a tap holds them for the next key or text, a second tap lets go. They are
@@ -18,13 +18,14 @@ namespace frontend {
 
 class Keybar {
 public:
-    enum class Key { Escape, Ctrl, Alt, Tab, Left, Down, Up, Right, PageUp, PageDown };
-    static constexpr int count = 10;
+    // Menu opens the app's side menu: press() sends nothing for it, the frontend acts.
+    enum class Key { Menu, Escape, Ctrl, Alt, Tab, Left, Down, Up, Right, PageUp, PageDown };
+    static constexpr int count = 11;
     static constexpr int rows = 3; // The labels in the middle: a bigger target for a finger.
 
     static std::string_view label(Key key) {
         static constexpr std::array<std::string_view, count> labels = {
-            "Esc", "Ctrl", "Alt", "Tab", "←", "↓", "↑", "→", "PgUp", "PgDn"};
+            "≡", "Esc", "Ctrl", "Alt", "Tab", "←", "↓", "↑", "→", "PgUp", "PgDn"};
         return labels[std::size_t(key)];
     }
 
@@ -53,6 +54,9 @@ public:
 
     // A tap on a key. What to send (empty for a modifier, which only latches).
     std::string press(Key key, const TerminalModes &modes) {
+        if (key == Key::Menu) {
+            return {};
+        }
         if (key == Key::Ctrl) {
             ctrl_ = !ctrl_;
             return {};
@@ -62,7 +66,7 @@ public:
             return {};
         }
         static constexpr std::array<InputEncoder::Key, count> keys = {
-            InputEncoder::Key::Escape, InputEncoder::Key::Escape, InputEncoder::Key::Escape,
+            InputEncoder::Key::Escape, InputEncoder::Key::Escape, InputEncoder::Key::Escape, InputEncoder::Key::Escape,
             InputEncoder::Key::Tab,    InputEncoder::Key::Left,   InputEncoder::Key::Down,
             InputEncoder::Key::Up,     InputEncoder::Key::Right,  InputEncoder::Key::PageUp,
             InputEncoder::Key::PageDown};
