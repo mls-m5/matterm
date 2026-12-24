@@ -161,6 +161,16 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         attached->setEvents(std::move(events));
         attached->resize(int(model.columns()), int(model.rows()));
     };
+    // The host's links outlive this function: their events must not reach the parser and the
+    // model that go when it returns.
+    struct LetGo {
+        TerminalLink *&link;
+        ~LetGo() {
+            if (link) {
+                link->setEvents({});
+            }
+        }
+    } letGo{attached};
 
     auto fit = [&] {
         terminalArea();

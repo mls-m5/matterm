@@ -211,6 +211,7 @@ public:
         std::lock_guard<std::mutex> lock(s_->mutex);
         s_->connected = false;
         s_->done = true;
+        s_->wake.notify_all();
         if (exited) {
             s_->events.push_back({Event::Kind::Exited, {}, code});
         }
@@ -1022,6 +1023,11 @@ SshLink::SshLink(SshSetup setup, int columns, int rows)
 
 SshLink::~SshLink() {
     close();
+    // Let the connection's thread end (it notices within a few milliseconds) so that it is not
+    // still in libssh when the program ends. One still connecting may take its timeout: it is
+    // left to finish alone.
+    std::unique_lock<std::mutex> lock(shared_->mutex);
+    shared_->wake.wait_for(lock, std::chrono::seconds(1), [this] { return shared_->done; });
 }
 
 void SshLink::setEvents(Events events) {

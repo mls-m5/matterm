@@ -55,6 +55,7 @@ SideMenu tabsMenu() {
     c.title = "work";
     c.tabs = true;
     c.connected = true;
+    c.active = true;
     c.terminals = {{"a", "vim", ""}, {"b", "build", "5m ago"}};
     c.current = "a";
     c.currentName = "vim";
@@ -342,6 +343,26 @@ TEST_CASE("Arrows move over the rows (not the blank one), Enter chooses, Escape 
     EXPECT(choice && choice->action == SideMenu::Action::Paste);
     const auto closed = menu.key("\x1b");
     EXPECT(closed && closed->action == SideMenu::Action::Close);
+}
+
+TEST_CASE("While connecting the menu can stop it and show what the connection said") {
+    SideMenu menu;
+    SideMenu::Content c;
+    c.title = "work";
+    c.tabs = true;
+    c.active = true;
+    c.messages = {"Connecting to me@work ...", "The daemon did not answer through ssh."};
+    menu.set(c);
+    menu.opened();
+    auto text = menu.drawing(40, 10);
+    EXPECT(text.find("Stop connecting") != std::string::npos);
+    EXPECT(text.find("New terminal") == std::string::npos);
+    EXPECT(!menu.tap(SideMenu::top + 1)); // Messages: shown in the menu.
+    text = menu.drawing(40, 10);
+    EXPECT(text.find("did not answer through ssh") != std::string::npos);
+    EXPECT(!menu.tap(5)); // Back.
+    const auto stop = menu.tap(SideMenu::top + 2);
+    EXPECT(stop && stop->action == SideMenu::Action::Disconnect);
 }
 
 TEST_CASE("Without a connection the menu only pastes") {

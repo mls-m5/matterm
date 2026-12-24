@@ -440,6 +440,7 @@ private:
             computer_ = request.index;
             attempts_ = 0;
             modeOverride_.reset();
+            messages_.clear();
             next_ = [this] { connect(false); };
         }
     }
@@ -662,6 +663,8 @@ private:
     void updateMenu() {
         mobile::SideMenu::Content c;
         c.connected = state_ == State::Ssh && ssh_ && ssh_->connected();
+        c.active = state_ == State::Ssh || state_ == State::Waiting;
+        c.messages = messages_;
         c.tabs = tabs();
         c.title = state_ == State::Menu ? "matterm" : computer_ < computers_.size() ? computers_[computer_].name : "matterm";
         c.current = currentId_;
@@ -731,6 +734,8 @@ private:
             menuOpen_ = false;
             next_ = [this] { showMenu("Disconnected."); };
             break;
+        case Action::Messages:
+            break; // The menu shows them itself.
         }
     }
 
@@ -781,8 +786,14 @@ private:
         return out;
     }
 
+    // A status line: on the screen (a program may soon draw over it) and kept for the menu's
+    // Messages.
     void say(const std::string &text) {
         screen_->print("\x1b[2m" + text + "\x1b[0m\r\n");
+        messages_.push_back(text);
+        if (messages_.size() > 100) {
+            messages_.erase(messages_.begin());
+        }
     }
 
     // A line typed as the answer to the connection's question; a password is not shown.
@@ -835,6 +846,7 @@ private:
     Uint64 retryAt_ = 0;
     bool wasConnected_ = false;
     std::optional<mobile::Computer::Mode> modeOverride_; // Instead of the computer's own, this time.
+    std::vector<std::string> messages_; // The status lines of the latest connection.
     // Tabs: the terminal shown, the questions out to the daemon, its terminals.
     std::unique_ptr<mobile::DaemonTerminal> terminal_;
     std::string currentId_;

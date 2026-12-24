@@ -15,7 +15,7 @@ namespace mobile {
 
 class SideMenu {
 public:
-    enum class Action { Switch, New, Paste, Rename, End, Disconnect, Close };
+    enum class Action { Switch, New, Paste, Rename, End, Messages, Disconnect, Close };
     struct Choice {
         Action action = Action::Close;
         std::string id;   // Switch: the terminal.
@@ -28,7 +28,10 @@ public:
     struct Content {
         std::string title;
         bool tabs = false;
-        bool connected = false;
+        bool connected = false; // The terminals can be had.
+        bool active = false;    // A connection is being made or used (it can be stopped).
+        // What the connection said (status lines), oldest first; Messages shows them.
+        std::vector<std::string> messages;
         std::vector<Terminal> terminals;
         std::string current; // The terminal shown.
         std::string currentName;
@@ -46,6 +49,7 @@ public:
     // terminal.
     void opened() {
         renaming_.reset();
+        reading_ = false;
         confirmEnd_ = false;
         highlight_ = 0;
         for (std::size_t i = 0; i < rows_.size(); ++i) {
@@ -57,6 +61,10 @@ public:
 
     // A tap on a row of the drawing (-1: beside the menu, which closes it).
     std::optional<Choice> tap(int row) {
+        if (reading_) {
+            reading_ = false; // Any tap: back to the menu.
+            return std::nullopt;
+        }
         if (row < 0) {
             return Choice{Action::Close};
         }
@@ -71,6 +79,10 @@ public:
     // Keys while the menu is open: arrows move, Enter chooses, Escape closes; while renaming,
     // text, Backspace and Enter edit the name.
     std::optional<Choice> key(std::string_view bytes) {
+        if (reading_) {
+            reading_ = false;
+            return std::nullopt;
+        }
         if (renaming_) {
             if (bytes == "\x1b" || bytes == "\x03") {
                 renaming_.reset();
@@ -119,6 +131,26 @@ public:
     // The menu as terminal output for a model `columns` wide and `rows` high.
     std::string drawing(int columns, int rows) const {
         std::string out = "\x1b[0m\x1b[H\x1b[2J\x1b[?25l";
+        if (reading_) {
+            // The newest messages that fit, each cut into rows of `columns`; a tap goes back.
+            std::vector<std::string> lines;
+            for (const auto &m : content_.messages) {
+                for (std::size_t at = 0; at < m.size() || at == 0; at += std::size_t(std::max(1, columns))) {
+                    lines.push_back(m.substr(at, std::size_t(std::max(1, columns))));
+                    if (m.empty()) {
+                        break;
+                    }
+                }
+            }
+            const int room = std::max(1, rows - 2);
+            const std::size_t first = lines.size() > std::size_t(room) ? lines.size() - std::size_t(room) : 0;
+            out += "\x1b[1;1H\x1b[1m" + fit(" Messages (tap: back)", columns) + "\x1b[0m";
+            int row = 3;
+            for (std::size_t i = first; i < lines.size(); ++i, ++row) {
+                out += "\x1b[" + std::to_string(row) + ";1H" + fit(lines[i], columns);
+            }
+            return out;
+        }
         const auto line = [&](int row, const std::string &text, const char *style) {
             if (row >= rows) {
                 return;
@@ -191,8 +223,11 @@ private:
             add(Action::Rename, " Rename this terminal");
             add(Action::End, " End this terminal");
         }
-        if (content_.connected) {
-            add(Action::Disconnect, " Disconnect");
+        if (!content_.messages.empty()) {
+            add(Action::Messages, " Messages");
+        }
+        if (content_.active) {
+            add(Action::Disconnect, content_.connected ? " Disconnect" : " Stop connecting");
         }
         return rows;
     }
@@ -200,6 +235,10 @@ private:
     std::optional<Choice> choose(const Row &row) {
         if (row.action == Action::Rename) {
             renaming_ = content_.currentName;
+            return std::nullopt;
+        }
+        if (row.action == Action::Messages) {
+            reading_ = true;
             return std::nullopt;
         }
         if (row.action == Action::End && !confirmEnd_) {
@@ -225,6 +264,7 @@ private:
     std::vector<Row> rows_;
     int highlight_ = 0;
     std::optional<std::string> renaming_;
+    bool reading_ = false;
     bool confirmEnd_ = false;
 };
 
