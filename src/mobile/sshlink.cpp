@@ -14,6 +14,10 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+#include <cstdio>
 #include <unistd.h>
 
 #include <chrono>
@@ -55,10 +59,28 @@ std::string keyLine(ssh_key key, const std::string &comment, std::string &error)
 } // namespace
 
 namespace {
+// A line for Android's log (adb logcat -s matterm), or standard error with MATTERM_SSH_DEBUG set:
+// the steps of a connection with their time, never answers or passwords.
+void trace(const std::string &text) {
+    static const auto begin = Clock::now();
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - begin).count();
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_INFO, "matterm", "%lld ms: %s", static_cast<long long>(ms), text.c_str());
+#else
+    if (std::getenv("MATTERM_SSH_DEBUG")) {
+        std::fprintf(stderr, "matterm %lld ms: %s\n", static_cast<long long>(ms), text.c_str());
+    }
+#endif
+}
+
 // libssh starts itself when loaded; this says whether that worked (its crypto seeded), so that a
-// broken build says so instead of crashing at the first random number.
+// broken build says so instead of crashing at the first random number. Its warnings go to trace().
 bool libsshReady(std::string &error) {
-    static const int started = ssh_init();
+    static const int started = [] {
+        ssh_set_log_callback([](int, const char *, const char *buffer, void *) { trace(std::string("libssh: ") + buffer); });
+        ssh_set_log_level(SSH_LOG_WARN);
+        return ssh_init();
+    }();
     if (started != SSH_OK) {
         error = "libssh did not start (its crypto library could not be set up)";
         return false;
@@ -123,10 +145,12 @@ struct SshLink::Shared {
         events.push_back(std::move(event));
     }
     void status(std::string text) {
+        trace(text);
         push({Event::Kind::Status, std::move(text)});
     }
     // Asks on the GUI thread and waits for the answer (empty when the link closes meanwhile).
     std::string ask(SshLink::Question::Kind kind, std::string text, bool secret = false) {
+        trace("asks: " + text);
         Event event{Event::Kind::Question};
         event.question = {kind, std::move(text), secret};
         std::unique_lock<std::mutex> lock(mutex);
@@ -183,6 +207,7 @@ public:
         if (key_) {
             ssh_key_free(key_);
         }
+        trace(exited ? "ended: the program exited with " + std::to_string(code) : "ended: " + reason);
         std::lock_guard<std::mutex> lock(s_->mutex);
         s_->connected = false;
         s_->done = true;
@@ -244,6 +269,7 @@ private:
             reason = "Cannot connect: " + error();
             return false;
         }
+        trace("connected; checking the host key");
         if (!hostKey(session_, c.host)) {
             reason = hostKeyProblem_.empty() ? "The host key was not accepted." : hostKeyProblem_;
             return false;
@@ -251,6 +277,7 @@ private:
         if (!login(session_, c.destination(), reason)) {
             return false;
         }
+        trace("logged in");
         if (!startForwards(reason)) {
             return false;
         }
@@ -334,6 +361,7 @@ private:
         if (ssh_connect(jump) != SSH_OK) {
             return fail("Cannot connect to the jump host: " + std::string(ssh_get_error(jump)));
         }
+        trace("jump host connected; checking its key");
         if (!hostKey(jump, "the jump host " + spec)) {
             return fail(hostKeyProblem_.empty() ? "The jump host's key was not accepted." : hostKeyProblem_);
         }
@@ -349,6 +377,7 @@ private:
             return fail("The jump host cannot reach " + c.host + ":" + std::to_string(c.port) + ": " +
                         ssh_get_error(jump));
         }
+        trace("jump host logged in; channel to " + target + ":" + std::to_string(c.port) + " open");
         int pair[2];
         if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0) {
             ssh_channel_free(channel);
@@ -367,6 +396,7 @@ private:
                     ::poll(waits, 2, 15);
                 }
             }
+            trace(std::string("jump channel ended") + (*stop ? "" : !ssh_is_connected(jump) ? ": the jump host's connection ended" : ""));
             for (auto &b : bridges) { // Not finished: the computer's connection goes too.
                 ::close(b.fd);
                 ssh_channel_close(b.channel);

@@ -281,6 +281,9 @@ if(MATTERM_BUILD_DEMO AND NOT EMSCRIPTEN)
         find_package(Threads REQUIRED)
         target_link_libraries(matterm-mobile-core PRIVATE Threads::Threads)
         if(ANDROID)
+            target_link_libraries(matterm-mobile-core PRIVATE log) # adb logcat -s matterm
+        endif()
+        if(ANDROID)
             # SDL's Java activity loads libmain.so and calls its SDL_main.
             add_library(matterm-mobile SHARED app/mobile/main.cpp)
             set_target_properties(matterm-mobile PROPERTIES OUTPUT_NAME main)
