@@ -586,4 +586,95 @@ TEST_CASE("fold reports the shape, and setParentRatio sets the proportion above 
     EXPECT(!single.setParentRatio(5, 0.5)); // The root has no split above it.
 }
 
+TEST_CASE("Graft: a whole tree takes a leaf's place, keeps its ratios and "
+          "focus, hands back the pane") {
+    const int before = Fake::alive;
+    const LayoutSpec s = spec(1600, 800);
+    {
+        Tree target;
+        target.setRoot(1, make(1));
+        auto p2 = make(2);
+        EXPECT(target.split(1, SplitDirection::SideBySide, 2, p2, s) ==
+               SplitResult::Ok);
+        Tree other;
+        other.setRoot(10, make(10));
+        auto p11 = make(11);
+        EXPECT(other.split(10, SplitDirection::Stacked, 11, p11, s) ==
+               SplitResult::Ok);
+        auto p12 = make(12);
+        EXPECT(other.split(11, SplitDirection::SideBySide, 12, p12, s) ==
+               SplitResult::Ok);
+        other.setFocus(11);
+        EXPECT(other.setParentRatio(
+            10, 0.7)); // the stacked split: the upper pane gets 70 %
+        Fake *two = target.pane(2);
+        Fake *eleven = other.pane(11);
+
+        std::unique_ptr<Fake> out = target.graft(2, other);
+        EXPECT(out && out.get() == two && out->tag == 2);
+        EXPECT(other.empty() && other.size() == 0 && other.focus() == 0);
+        EXPECT_EQ(target.size(), std::size_t(4));
+        EXPECT(target.ids() == (std::vector<PaneId>{1, 10, 11, 12}));
+        EXPECT_EQ(target.focus(), PaneId(11));
+        EXPECT(target.pane(11) == eleven); // moved, not made again
+        EXPECT(!target.contains(2));
+        // The grafted layout fills the old leaf's box with its own proportions.
+        const Layout l = target.layout(s);
+        EXPECT(tilingProblem(l, s.area).empty());
+        const PixelRect right = l.box(10)->rect;
+        EXPECT_EQ(right.x, l.box(1)->rect.w + 6);
+        const int upper = right.h, lower = l.box(11)->rect.h;
+        EXPECT(std::abs(upper * 3 - lower * 7) < 3 * 7 * 2);
+        // Split ids stay unique: each divider has its own and every one can be
+        // dragged.
+        std::set<SplitId> splits(l.dividerSplits.begin(),
+                                 l.dividerSplits.end());
+        EXPECT_EQ(splits.size(), l.dividerSplits.size());
+        for (SplitId id : l.dividerSplits)
+            EXPECT(target.ratio(id).has_value());
+    }
+    EXPECT_EQ(Fake::alive, before);
+}
+
+TEST_CASE("Graft is refused without changing either tree") {
+    const int before = Fake::alive;
+    const LayoutSpec s = spec(4000, 2000);
+    {
+        Tree a;
+        a.setRoot(1, make());
+        Tree b;
+        b.setRoot(2, make());
+        Tree empty;
+        EXPECT(!a.graft(1, empty)); // nothing to put there
+        EXPECT(!a.graft(9, b));     // no such leaf
+        EXPECT(!a.graft(1, a));     // itself
+        Tree same;
+        same.setRoot(1, make());
+        EXPECT(!a.graft(1, same)); // a pane id in both trees
+        EXPECT(same.size() == 1 && same.contains(1));
+        // Too many panes together.
+        Tree big;
+        big.setRoot(100, make());
+        for (PaneId id = 101; big.size() < kMaxPanesPerTab; ++id) {
+            auto p = make();
+            EXPECT(big.split(big.ids().back(),
+                             big.size() % 2 ? SplitDirection::SideBySide
+                                            : SplitDirection::Stacked,
+                             id,
+                             p,
+                             s) == SplitResult::Ok);
+        }
+        auto p3 = make();
+        EXPECT(a.split(1, SplitDirection::SideBySide, 3, p3, s) ==
+               SplitResult::Ok);
+        EXPECT(!a.graft(1, big));
+        EXPECT_EQ(big.size(), kMaxPanesPerTab);
+        EXPECT_EQ(a.size(), std::size_t(2));
+        // A single leaf in place of a single leaf just swaps them.
+        auto out = a.graft(3, b);
+        EXPECT(out && a.contains(2) && !a.contains(3) && a.focus() == 2);
+    }
+    EXPECT_EQ(Fake::alive, before);
+}
+
 TEST_SUIT_END

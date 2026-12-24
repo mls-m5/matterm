@@ -323,6 +323,90 @@ TEST_CASE("Tabs can be moved and the active tab follows") {
     EXPECT_EQ(Fake::alive, 4);
 }
 
+TEST_CASE("A tab dropped on a pane takes its place; the pane moves to a tab "
+          "where the dropped one was") {
+    Maker m;
+    Space w(m.factory());
+    w.setLayoutSpec(bigSpec());
+    w.apply(Command::NewTab);          // tab 0: p1
+    w.apply(Command::SplitSideBySide); // p1 | p2
+    w.apply(Command::NewTab);          // tab 1: p3
+    w.apply(Command::NewTab);          // tab 2: p4
+    w.apply(Command::SplitStacked);    // p4 over p5
+    w.focusPane(4);
+    w.setUserTitle(2, "logs");
+    w.select(0);
+    EXPECT(w.noteActivity(5)); // a hidden pane of the dragged tab
+    const TabId draggedId = w.tab(2)->id;
+    const TabId otherId = w.tab(1)->id;
+    Fake *p2 = w.pane(2);
+    Fake *p4 = w.pane(4);
+    EXPECT(w.canMergeTabIntoPane(2, 2));
+    EXPECT(w.mergeTabIntoPane(2, 2) == Outcome::Done);
+    EXPECT_EQ(Fake::alive, 5); // nothing closed, nothing made
+    EXPECT_EQ(m.made, 5);
+    EXPECT_EQ(w.tabCount(), std::size_t(3));
+    EXPECT_EQ(w.activeIndex(), std::size_t(0));
+    EXPECT(w.tab(0)->tree.ids() == (std::vector<PaneId>{1, 4, 5}));
+    EXPECT_EQ(w.focusedPaneId(), PaneId(4)); // the dropped tab's focus
+    EXPECT(w.pane(4) == p4);
+    EXPECT(w.tab(0)->activity.empty()); // now visible
+    // The pane that was there has a tab of its own where the dropped tab was.
+    EXPECT_EQ(w.tab(1)->id, otherId);
+    EXPECT(w.tab(2)->tree.ids() == (std::vector<PaneId>{2}));
+    EXPECT(w.tab(2)->id != draggedId && w.indexOfTab(draggedId) < 0);
+    EXPECT(w.userTitle(2).empty());
+    EXPECT(w.pane(2) == p2);
+    EXPECT(titles(w) == (std::vector<std::string>{"p4", "p3", "p2"}));
+    // The dropped panes share what was p2's box.
+    const Layout l = w.layoutActive();
+    EXPECT_EQ(l.panes.size(), std::size_t(3));
+    EXPECT_EQ(l.box(4)->rect.x, l.box(5)->rect.x);
+    EXPECT(l.box(4)->rect.x > l.box(1)->rect.x);
+    // Dropped on a pane of a hidden tab: that tab is shown, the activity mark
+    // moves along.
+    w.noteActivity(3);
+    EXPECT(w.mergeTabIntoPane(2, 3) == Outcome::Done);
+    EXPECT_EQ(w.activeIndex(), std::size_t(1));
+    EXPECT(w.tab(1)->tree.ids() == (std::vector<PaneId>{2}));
+    EXPECT(w.tab(2)->tree.ids() == (std::vector<PaneId>{3}));
+    EXPECT(w.paneActivity(3));
+    EXPECT_EQ(Fake::alive, 5);
+}
+
+TEST_CASE("Dropping a tab on a pane is refused on itself, beyond the pane "
+          "limit and where it cannot fit") {
+    Maker m;
+    Space w(m.factory());
+    w.setLayoutSpec(bigSpec());
+    w.apply(Command::NewTab);             // tab 0: p1
+    w.apply(Command::NewTab);             // tab 1: p2
+    EXPECT(!w.canMergeTabIntoPane(1, 2)); // its own pane
+    EXPECT(w.mergeTabIntoPane(1, 2) == Outcome::Ignored);
+    EXPECT(w.mergeTabIntoPane(5, 1) == Outcome::Ignored);  // no such tab
+    EXPECT(w.mergeTabIntoPane(1, 99) == Outcome::Ignored); // no such pane
+    for (int i = 0; i < 7; ++i)
+        w.apply(i % 2 ? Command::SplitStacked
+                      : Command::SplitSideBySide); // 8 panes
+    EXPECT_EQ(w.tab(1)->tree.size(), kMaxPanesPerTab);
+    w.select(0);
+    w.apply(Command::SplitSideBySide);    // tab 0: p1 | p10
+    EXPECT(!w.canMergeTabIntoPane(1, 1)); // 1 + 8 > 8
+    EXPECT(w.mergeTabIntoPane(1, 1) == Outcome::Ignored);
+    EXPECT_EQ(w.tab(1)->tree.size(), kMaxPanesPerTab);
+    // A two-pane tab cannot squeeze into a pane smaller than its minimum.
+    w.apply(Command::NewTab);       // tab 1: p11
+    w.apply(Command::SplitStacked); // p11 over p12
+    LayoutSpec small = bigSpec();
+    small.area = {
+        0, 0, 400, 150}; // one pane of 5 rows fits, two and a gutter do not
+    w.setLayoutSpec(small);
+    EXPECT(!w.canMergeTabIntoPane(1, 1));
+    w.setLayoutSpec(bigSpec());
+    EXPECT(w.canMergeTabIntoPane(1, 1));
+    EXPECT_EQ(Fake::alive, 12);
+}
+
 TEST_CASE("Divider drag and even out go through the workspace") {
     Maker m;
     Space w(m.factory());

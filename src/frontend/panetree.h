@@ -106,6 +106,36 @@ public:
         return old;
     }
 
+    // Put the whole of `other` where the leaf `target` is: its splits keep
+    // their ratios and its focus becomes this tree's focus. Returns the pane
+    // that was at `target` (the caller decides where it goes); `other` is left
+    // empty. Refused (null, both trees unchanged) for an unknown target, an
+    // empty `other`, a pane id in both trees, or more than kMaxPanesPerTab
+    // panes together. Sizes are not checked here, see minimumSize(). The
+    // grafted splits get new ids of this tree.
+    std::unique_ptr<Pane> graft(PaneId target, PaneTree &other) {
+        std::unique_ptr<Pane> out;
+        if (&other == this || !other.root_)
+            return out;
+        std::unique_ptr<Node> *slot = findSlot(root_, target);
+        if (slot == nullptr)
+            return out;
+        if (count_ - 1 + other.count_ > kMaxPanesPerTab)
+            return out;
+        for (PaneId id : other.ids()) {
+            if (contains(id))
+                return out;
+        }
+        out = std::move((*slot)->pane);
+        renumber(*other.root_);
+        *slot = std::move(other.root_);
+        count_ = count_ - 1 + other.count_;
+        focus_ = other.focus_;
+        other.count_ = 0;
+        other.focus_ = 0;
+        return out;
+    }
+
     // Ids in tree order.
     std::vector<PaneId> ids() const {
         std::vector<PaneId> out;
@@ -383,6 +413,14 @@ private:
         if (slot->leaf()) return slot->id == id ? &slot : nullptr;
         if (auto *f = findSlot(slot->first, id)) return f;
         return findSlot(slot->second, id);
+    }
+    // New split ids for a subtree that joins this tree (graft).
+    void renumber(Node &n) {
+        if (n.leaf())
+            return;
+        n.splitId = ++lastSplit_;
+        renumber(*n.first);
+        renumber(*n.second);
     }
     static void collect(const Node *n, std::vector<PaneId> &out) {
         if (n == nullptr) return;

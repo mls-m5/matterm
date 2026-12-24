@@ -304,6 +304,54 @@ public:
         active_ = static_cast<std::size_t>(indexOfTab(activeId));
         return Outcome::Done;
     }
+    // Can the whole layout of tab `from` take the place of pane `target` of
+    // another tab (a tab dropped on a pane)? The panes together must stay
+    // within kMaxPanesPerTab and the dragged layout must get at least its
+    // minimum size in the target's box.
+    bool canMergeTabIntoPane(std::size_t from, PaneId target) const {
+        const int into = tabOfPane(target);
+        if (from >= tabs_.size() || into < 0 ||
+            static_cast<std::size_t>(into) == from)
+            return false;
+        const Tree &source = tabs_[from].tree;
+        const Tree &dest = tabs_[static_cast<std::size_t>(into)].tree;
+        if (source.empty() || dest.size() - 1 + source.size() > kMaxPanesPerTab)
+            return false;
+        const Layout l = dest.layout(spec_);
+        const PaneBox *box = l.box(target);
+        if (box == nullptr)
+            return false;
+        const auto need = source.minimumSize(spec_);
+        return box->rect.w >= need.first && box->rect.h >= need.second;
+    }
+    // A tab dropped on a pane of another tab: the dropped tab's whole layout
+    // takes the pane's place, keeping its ratios and focus, and that tab leaves
+    // the strip. Nothing is closed: the pane that was there moves to a new tab
+    // of its own at the place the dropped tab had. The tab that received the
+    // layout becomes the active one. Every pane is moved, never made again, so
+    // its program and its connection go on.
+    Outcome mergeTabIntoPane(std::size_t from, PaneId target) {
+        if (!canMergeTabIntoPane(from, target))
+            return Outcome::Ignored;
+        const auto into = static_cast<std::size_t>(tabOfPane(target));
+        Tab &dest = tabs_[into];
+        Tab &source = tabs_[from];
+        std::unique_ptr<Pane> displaced = dest.tree.graft(target, source.tree);
+        if (!displaced)
+            return Outcome::Ignored;
+        dest.activity.insert(source.activity.begin(), source.activity.end());
+        const bool targetActivity = dest.activity.erase(target) != 0;
+        // The dropped tab's slot becomes the displaced pane's own tab.
+        source.id = ++lastTab_;
+        source.userTitle.clear();
+        source.activity.clear();
+        if (targetActivity)
+            source.activity.insert(target);
+        source.tree.setRoot(target, std::move(displaced));
+        active_ = into;
+        dest.activity.clear();
+        return Outcome::Done;
+    }
     // Divider drag on the active tab, see PaneTree::dragDivider.
     Outcome dragDivider(SplitId split, int pointer, bool snap) {
         if (tabs_.empty()) return Outcome::Ignored;
