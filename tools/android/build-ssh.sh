@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds libssh for one Android ABI into PREFIX (android/README.md "ssh"): libssh.so (LGPL-2.1: a
+# Builds libssh for one Android ABI into PREFIX (android/DEVELOPING.md): libssh.so (LGPL-2.1: a
 # library of its own in the APK, so it can be replaced) with its crypto linked in. Called by
 # tools/android/build-apk.sh; does nothing when PREFIX already has the result.
 #   tools/android/build-ssh.sh NDK ABI MIN_SDK PREFIX CRYPTO

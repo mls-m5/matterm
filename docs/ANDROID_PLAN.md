@@ -85,7 +85,7 @@ phases below. B only if `matterm-server` gets exposed anyway for other reasons.
 
 ### Phase 1: matterm runs on the phone (no network)
 
-Built 2026-12-24: android/README.md. The APK is made by `tools/android/build-apk.sh` with the SDK's own
+Built 2026-12-24: android/DEVELOPING.md. The APK is made by `tools/android/build-apk.sh` with the SDK's own
 tools instead of Gradle (no Gradle or plugin downloads, works offline once SDL is fetched); Gradle can
 come later if Android Studio is wanted. The touch interface is the demo's `--touch` mode, so it runs on
 the desktop too; the row of extra keys is `src/frontend/keybar.h`.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds matterm for Android into an APK (android/README.md), with the SDK's own tools and no
+# Builds matterm for Android into an APK (android/DEVELOPING.md), with the SDK's own tools and no
 # Gradle: CMake with the NDK for the native code, javac and d8 for SDL's Java activity, aapt2
 # for the manifest and the assets, then zipalign and apksigner.
 #   tools/android/build-apk.sh [--abi ABI]... [--build DIR] [--release] [--crypto NAME]
@@ -58,7 +58,7 @@ tools=$sdk/build-tools/35.0.0
 ndk=${ANDROID_NDK_HOME:-$(ls -d "$sdk"/ndk/* 2>/dev/null | sort -V | tail -n 1)}
 for need in "$platform" "$tools/aapt2" "$tools/d8" "$tools/zipalign" "$tools/apksigner" \
             "$ndk/build/cmake/android.toolchain.cmake"; do
-    [ -e "$need" ] || { echo "missing: $need (see android/README.md)" >&2; exit 1; }
+    [ -e "$need" ] || { echo "missing: $need (see android/DEVELOPING.md)" >&2; exit 1; }
 done
 min_sdk=24
 target_sdk=35
@@ -127,7 +127,7 @@ for abi in $abis; do
     mkdir -p "$stage/lib/$abi"
     "$strip" -o "$stage/lib/$abi/libSDL2.so" "$out/SDL2/libSDL2.so"
     "$strip" -o "$stage/lib/$abi/libssh.so" "$ssh/lib/libssh.so"
-    # The same libraries with their symbols, for ndk-stack (android/README.md "When it crashes").
+    # The same libraries with their symbols, for ndk-stack (android/DEVELOPING.md "When it crashes").
     mkdir -p "$build/symbols/$abi"
     cp "$out/SDL2/libSDL2.so" "$out/matterm/libmain.so" "$ssh/lib/libssh.so" "$build/symbols/$abi/"
     "$strip" -o "$stage/lib/$abi/libmain.so" "$out/matterm/libmain.so"
