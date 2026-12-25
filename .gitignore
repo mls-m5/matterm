@@ -16,3 +16,7 @@ bin/
 .tmp/
 build-web/
 build-android*/
+
+# Tool caches (clangd and the like) and Claude Code's local settings
+.cache/
+.claude/
