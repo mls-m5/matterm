@@ -121,6 +121,8 @@ Decoded<ServerMessage> decodeServer(std::string_view bytes);
 
 // Strict UTF-8 validation: rejects overlong forms, surrogates, > U+10FFFF.
 bool validUtf8(std::string_view text) noexcept;
+// At most `limit` bytes of valid UTF-8 `text`, not ending in the middle of a character.
+std::string_view utf8Prefix(std::string_view text, std::size_t limit) noexcept;
 
 const char *toString(DecodeError error) noexcept;
 const char *toString(ErrorCode code) noexcept;

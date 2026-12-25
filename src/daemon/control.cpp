@@ -111,20 +111,15 @@ public:
     bool get(std::uint16_t &v) { std::uint8_t a, c; if (!get(a) || !get(c)) return false; v = std::uint16_t(a << 8 | c); return true; }
     bool get(std::uint32_t &v) { std::uint16_t a, c; if (!get(a) || !get(c)) return false; v = std::uint32_t(a) << 16 | c; return true; }
     bool get(std::uint64_t &v) { std::uint32_t a, c; if (!get(a) || !get(c)) return false; v = std::uint64_t(a) << 32 | c; return true; }
-    bool get(std::string &s, std::size_t limit) {
+    // Text (UTF-8) or, with `text` false, any bytes.
+    bool get(std::string &s, std::size_t limit, bool text = true) {
         std::uint16_t n;
         if (!get(n) || n > limit || b_.size() < n) return false;
         s.assign(b_.substr(0, n));
         b_.remove_prefix(n);
-        return protocol::validUtf8(s);
+        return !text || protocol::validUtf8(s);
     }
-    bool getBytes(std::string &s, std::size_t limit) {
-        std::uint16_t n;
-        if (!get(n) || n > limit || b_.size() < n) return false;
-        s.assign(b_.substr(0, n));
-        b_.remove_prefix(n);
-        return true;
-    }
+    bool getBytes(std::string &s, std::size_t limit) { return get(s, limit, false); }
     bool getBool(bool &v) { std::uint8_t x; if (!get(x) || x > 1) return false; v = x == 1; return true; }
     bool done() const { return b_.empty(); }
 private:
@@ -706,5 +701,10 @@ std::optional<ControlReply> decodeReply(std::string_view bytes) {
         return std::nullopt;
     }
 }
+
+// As write(FileList) puts them: type, operation, folder, flags, count; then each entry's path,
+// folder flag and size.
+std::size_t encodedSize(const FileList &m) { return 1 + 1 + 2 + m.folder.size() + 1 + 2; }
+std::size_t encodedSize(const FileEntry &e) { return 2 + e.path.size() + 1 + 8; }
 
 } // namespace mtd

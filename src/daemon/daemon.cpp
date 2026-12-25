@@ -380,7 +380,7 @@ private:
         std::string error;
         const auto replies = listFiles(m.folder, error);
         if (replies.empty()) {
-            controlError(ControlErrorCode::FileFailed, error.substr(0, 250));
+            controlError(ControlErrorCode::FileFailed, std::string(protocol::utf8Prefix(error, 250)));
             return;
         }
         for (const auto &r : replies) reply(r);

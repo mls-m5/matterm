@@ -303,6 +303,17 @@ Decoded<Message> decodeAs(Reader &reader) {
 
 } // namespace
 
+std::string_view utf8Prefix(std::string_view text, std::size_t limit) noexcept {
+    if (text.size() <= limit) {
+        return text;
+    }
+    std::size_t end = limit;
+    while (end > 0 && (std::uint8_t(text[end]) & 0xc0) == 0x80) {
+        --end; // text[end] continues a character: cut before that character.
+    }
+    return text.substr(0, end);
+}
+
 bool validUtf8(std::string_view text) noexcept {
     std::size_t i = 0;
     while (i < text.size()) {

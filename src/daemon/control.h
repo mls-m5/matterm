@@ -119,7 +119,8 @@ struct HandOver {
 // Paths are absolute. Requests may be sent ahead without waiting (the replies come in order).
 constexpr std::size_t kMaxFileChunk = 8192;   // Bytes of a file in one message.
 constexpr std::size_t kMaxFilePath = 2048;    // So that a path and a chunk fit one frame.
-constexpr std::size_t kMaxListedFiles = 10000; // Entries of a ListFiles, in all its replies.
+constexpr std::size_t kMaxListedFiles = 10000; // Entries of a ListFiles, in all its replies,
+constexpr std::size_t kMaxListedBytes = 262144; // and their encoded bytes (half a client's queue).
 // The files and folders under `folder`, folders first and breadth first, without hidden folders
 // (".git") and node_modules, not following links to folders. Answered with FileList replies
 // until one has more = false.
@@ -151,9 +152,13 @@ struct FileEntry {
 struct FileList {
     std::string folder;     // The folder listed, as the daemon resolved it.
     bool more = false;      // Another FileList follows for the same request.
-    bool truncated = false; // There were more than kMaxListedFiles.
+    bool truncated = false; // There were more than kMaxListedFiles (or kMaxListedBytes).
     std::vector<FileEntry> entries;
 };
+// Encoded sizes, for splitting a listing into replies that fit a frame: a FileList without
+// entries, and one entry more.
+std::size_t encodedSize(const FileList &withoutEntries);
+std::size_t encodedSize(const FileEntry &entry);
 struct FileData {
     std::uint64_t size = 0;   // The whole file's, now.
     std::uint64_t offset = 0; // Where `data` starts; empty data at `size`: the end.

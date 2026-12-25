@@ -144,6 +144,59 @@ TEST_CASE("A large listing comes in several replies that each fit a frame") {
     }
 }
 
+TEST_CASE("A listing larger than a client's queue is cut short, and the daemon still sends it") {
+    // Long names: kMaxListedBytes is reached long before kMaxListedFiles.
+    Scratch s;
+    const std::string longName(180, 'n');
+    for (int i = 0; i < 2000; ++i) {
+        s.file("deep/" + longName + std::to_string(i), "");
+    }
+    std::string error;
+    const auto replies = mtd::listFiles(s.root.string(), error);
+    EXPECT(!replies.empty() && replies.back().truncated);
+    std::size_t bytes = 0;
+    for (const auto &r : replies) {
+        std::string encoded;
+        EXPECT(mtd::encode(mtd::ControlReply(r), encoded));
+        bytes += encoded.size();
+    }
+    EXPECT((bytes <= mtd::kMaxListedBytes + 64 * replies.size()));
+
+    Running r;
+    EXPECT(r.started);
+    DaemonClient c(r.path);
+    EXPECT(c.sendControl(mtd::ControlHello{}));
+    EXPECT(c.controlReply().has_value());
+    EXPECT(c.sendControl(mtd::ListFiles{s.root.string()}));
+    bool more = true, truncated = false;
+    while (more) {
+        const auto reply = c.controlReply();
+        EXPECT(reply && std::holds_alternative<mtd::FileList>(*reply));
+        more = std::get<mtd::FileList>(*reply).more;
+        truncated = std::get<mtd::FileList>(*reply).truncated;
+    }
+    EXPECT(truncated);
+}
+
+TEST_CASE("A reason about a long path is cut between characters") {
+    Scratch s;
+    // Folders named with 'å' (two bytes), deep enough to be cut, and once more one byte longer:
+    // in one of the two the cut falls inside a character.
+    std::string name;
+    for (int i = 0; i < 100; ++i) {
+        name += "\xc3\xa5";
+    }
+    for (const fs::path folder : {s.root / name / name, s.root / ("a" + name) / name}) {
+        fs::create_directories(folder);
+        const auto r = mtd::readFile({folder.string(), 0, 10});
+        EXPECT(std::holds_alternative<mtd::ControlError>(r));
+        std::string bytes;
+        EXPECT(mtd::encode(mtd::ControlReply(std::get<mtd::ControlError>(r)), bytes)); // Valid UTF-8.
+    }
+    EXPECT_EQ(std::string(protocol::utf8Prefix("a\xc3\xa5", 2)), std::string("a"));
+    EXPECT_EQ(std::string(protocol::utf8Prefix("a\xc3\xa5", 3)), std::string("a\xc3\xa5"));
+}
+
 TEST_CASE("Reading in pieces, and the end; a folder is not a file") {
     Scratch s;
     std::string content;

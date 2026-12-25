@@ -18,6 +18,9 @@
 namespace mtd {
 namespace {
 
+// Room in an error's reason (ControlError's text is at most 255 bytes).
+constexpr std::size_t kMaxReason = 250;
+
 // Folders a listing does not go into: hidden ones (.git, .cache) and the usual heaps of
 // dependencies. They are still listed themselves, so that one can be chosen.
 bool skipInside(const std::string &name) {
@@ -26,10 +29,15 @@ bool skipInside(const std::string &name) {
 
 ControlError failed(const std::string &what, const std::string &path, int error = errno) {
     std::string reason = what + " " + path + ": " + std::strerror(error);
-    if (reason.size() > 250) {
+    if (reason.size() > kMaxReason) {
         reason = what + " ...: " + std::strerror(error);
     }
     return {ControlErrorCode::FileFailed, reason};
+}
+
+// "<path> is not a file", the path shortened to fit an error's reason.
+ControlError notAFile(const std::string &path) {
+    return {ControlErrorCode::FileFailed, std::string(protocol::utf8Prefix(path, kMaxReason - 20)) + " is not a file"};
 }
 
 class Fd {
@@ -67,7 +75,9 @@ std::vector<FileList> listFiles(const std::string &folder, std::string &error) {
     const std::string root = resolved;
     std::vector<FileEntry> all;
     bool truncated = false;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    // The daemon serves every terminal from one thread: a listing may hold it only briefly.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+    std::size_t listedBytes = 0;
     std::deque<std::string> folders{""}; // Relative to the root, breadth first.
     while (!folders.empty() && !truncated) {
         const std::string relative = folders.front();
@@ -115,7 +125,8 @@ std::vector<FileList> listFiles(const std::string &folder, std::string &error) {
             return a.folder != b.folder ? a.folder : a.path < b.path;
         });
         for (auto &e : entries) {
-            if (all.size() >= kMaxListedFiles) {
+            listedBytes += encodedSize(e);
+            if (all.size() >= kMaxListedFiles || listedBytes > kMaxListedBytes) {
                 truncated = true;
                 break;
             }
@@ -129,14 +140,14 @@ std::vector<FileList> listFiles(const std::string &folder, std::string &error) {
     // Into replies that fit a frame each.
     std::vector<FileList> replies(1);
     replies.back().folder = root;
-    std::size_t bytes = 1 + 1 + 2 + root.size() + 1 + 2;
+    std::size_t bytes = encodedSize(replies.back());
     for (auto &e : all) {
-        const std::size_t size = 2 + e.path.size() + 1 + 8;
+        const std::size_t size = encodedSize(e);
         if (bytes + size > kMaxFrame - 64) {
             replies.back().more = true;
             replies.emplace_back();
             replies.back().folder = root;
-            bytes = 1 + 1 + 2 + root.size() + 1 + 2;
+            bytes = encodedSize(replies.back());
         }
         bytes += size;
         replies.back().entries.push_back(std::move(e));
@@ -155,7 +166,7 @@ std::variant<FileData, ControlError> readFile(const ReadFile &request) {
         return failed("cannot read", request.path);
     }
     if (!S_ISREG(st.st_mode)) {
-        return ControlError{ControlErrorCode::FileFailed, request.path.substr(0, 200) + " is not a file"};
+        return notAFile(request.path);
     }
     FileData data;
     data.size = std::uint64_t(st.st_size);
@@ -188,7 +199,7 @@ std::variant<FileWritten, ControlError> writeFile(const WriteFile &request) {
         return failed(request.begin ? "cannot create" : "cannot write", part);
     }
     if (::fstat(fd.get(), &st) != 0 || !S_ISREG(st.st_mode)) {
-        return ControlError{ControlErrorCode::FileFailed, part.substr(0, 200) + " is not a file"};
+        return notAFile(part);
     }
     std::size_t written = 0;
     while (written < request.data.size()) {
