@@ -216,7 +216,8 @@ if(MATTERM_BUILD_APP OR MATTERM_BUILD_DEMO)
     # One terminal in a window, with the phone's touch interface (the demo, the Android app).
     add_library(matterm-terminalwindow app/support/terminalwindow.cpp)
     target_include_directories(matterm-terminalwindow PUBLIC app/support src/frontend)
-    target_link_libraries(matterm-terminalwindow PUBLIC matterm-appsupport matterm::vt matterm::renderer matterm::transport)
+    target_link_libraries(matterm-terminalwindow PUBLIC matterm-appsupport matterm::vt matterm::renderer matterm::transport
+                          PRIVATE matterm::buildhash)
     target_compile_features(matterm-appsupport PUBLIC cxx_std_17)
     target_include_directories(matterm-appsupport PUBLIC app/support)
     target_link_libraries(matterm-appsupport PUBLIC SDL2::SDL2)

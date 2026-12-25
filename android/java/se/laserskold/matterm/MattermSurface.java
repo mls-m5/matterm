@@ -74,9 +74,14 @@ public class MattermSurface extends SDLSurface {
 
     private static void send(int device, MotionEvent event, int i, int action, float width, float height) {
         final float pressure = Math.min(event.getPressure(i), 1.0f);
-        SDLActivity.onNativeTouch(device, event.getPointerId(i), action, event.getX(i) / width,
-                                  event.getY(i) / height, pressure);
+        final float y = event.getY(i) / height;
+        if (recording) {
+            nativeTouchPassed(action, event.getPointerId(i), y, height);
+        }
+        SDLActivity.onNativeTouch(device, event.getPointerId(i), action, event.getX(i) / width, y, pressure);
     }
+
+    private static native void nativeTouchPassed(int action, int id, float y, float height);
 
     private static native void nativeTouchSample(int action, int pointers, int id, float y, float rawY,
                                                  int viewHeight, int viewTop, int history, int tool,

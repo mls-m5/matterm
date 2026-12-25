@@ -13,6 +13,8 @@
 //   ["A", t, action, pointers, id, y, rawY, viewHeight, viewTop, history, tool, source]
 //                                           Android's own MotionEvent, before SDL (getY, getRawY,
 //                                           the view's height and place on the screen)
+//   ["P", t, action, id, y, height]         what the app handed SDL for it: y (0..1) and the
+//                                           height it divided by (MattermSurface)
 //   ["S", t, source, rows]                  scrolled: "drag" or "fling", by rows (+: towards older)
 //   ["V", t, target, shown, px, first]      a frame: the viewport's target and shown offsets (rows
 //                                           from the bottom), the pixel offset drawn, the first row
@@ -31,7 +33,8 @@ class ScrollRecord {
 public:
     static constexpr std::size_t kMaxRows = 6000;
 
-    void start(int cellHeight, double scale) {
+    void start(int cellHeight, double scale, std::string build = {}) {
+        build_ = std::move(build);
         rows_.clear();
         on_ = true;
         cellHeight_ = cellHeight;
@@ -102,7 +105,8 @@ public:
     }
 
     std::string json() const {
-        std::string out = "{\"format\":\"matterm-scroll-record-1\",\"cellHeight\":" + std::to_string(cellHeight_) +
+        std::string out = "{\"format\":\"matterm-scroll-record-1\",\"build\":\"" + build_ + "\",\"cellHeight\":" +
+                          std::to_string(cellHeight_) +
                           ",\"pixelsPerWindowUnit\":" + number(scale_) + ",\"rows\":[\n";
         for (std::size_t i = 0; i < rows_.size(); ++i) {
             out += rows_[i];
@@ -143,6 +147,7 @@ private:
         return e;
     }
 
+    std::string build_; // The commit the app was built from.
     bool on_ = false;
     int cellHeight_ = 0;
     double scale_ = 1;

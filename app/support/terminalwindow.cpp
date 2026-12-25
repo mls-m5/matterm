@@ -9,6 +9,7 @@
 #include "terminalmodel.h"
 #include "fling.h"
 #include "scrollrecord.h"
+#include "matterm_build_hash.h"
 #include "touchgesture.h"
 #include "vtparser.h"
 #include "windowicon.h"
@@ -608,7 +609,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
             int w = 0, h = 0, dw = 0, dh = 0;
             SDL_GetWindowSize(window.get(), &w, &h);
             SDL_GetRendererOutputSize(SDL_GetRenderer(window.get()), &dw, &dh);
-            scrollRecord.start(backend.cellHeight(), h > 0 ? double(dh) / h : 1);
+            scrollRecord.start(backend.cellHeight(), h > 0 ? double(dh) / h : 1, MATTERM_BUILD_HASH);
         }
         else {
             scrollRecord.stop();
