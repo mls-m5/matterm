@@ -40,6 +40,21 @@
 
 namespace {
 
+// What the palette and the side menu draw into: a terminal of their own, made again when the size
+// changes, over the shown one.
+struct Pane {
+    std::unique_ptr<TerminalModel> model;
+    std::unique_ptr<VtParser> parser;
+    void draw(int columns, int rows, const std::string &drawing) {
+        if (!model || int(model->columns()) != columns || int(model->rows()) != rows) {
+            parser.reset();
+            model = std::make_unique<TerminalModel>(std::size_t(columns), std::size_t(rows), 0);
+            parser = std::make_unique<VtParser>(*model);
+        }
+        parser->feed(drawing);
+    }
+};
+
 void usage(std::ostream &out, const char *program) {
     out << "Usage: " << program << " [OPTIONS]\n\n"
         << "matterm's phone app: computers to log in to over ssh, running matmux there.\n\n"
@@ -364,7 +379,7 @@ public:
         }
     }
     const TerminalModel *overlay() const override {
-        return paletteOpen_ ? paletteModel_.get() : menuOpen_ ? menuModel_.get() : nullptr;
+        return paletteOpen_ ? palettePane_.model.get() : menuOpen_ ? menuPane_.model.get() : nullptr;
     }
     void overlayTap(int, int row) override {
         if (paletteOpen_) {
@@ -419,8 +434,8 @@ public:
             return text;
         };
         const auto screenText = [&] {
-            return textOf(screen.model()) + (menuOpen_ ? textOf(*menuModel_) : std::string()) +
-                   (paletteOpen_ && paletteModel_ ? textOf(*paletteModel_) : std::string());
+            return textOf(screen.model()) + (menuOpen_ ? textOf(*menuPane_.model) : std::string()) +
+                   (paletteOpen_ && palettePane_.model ? textOf(*palettePane_.model) : std::string());
         };
         const auto frame = [&] {
             tick();
@@ -468,7 +483,7 @@ public:
                     continue;
                 }
                 // The row whose text has step.text.
-                const auto text = textOf(*menuModel_);
+                const auto text = textOf(*menuPane_.model);
                 int row = 0;
                 bool found = false;
                 for (std::size_t at = 0, end; (end = text.find('\n', at)) != std::string::npos; at = end + 1, ++row) {
@@ -961,12 +976,19 @@ private:
     void drawPalette() {
         const int columns = std::max(16, screen_->columns());
         const int rows = std::max(4, screen_->rows());
-        if (!paletteModel_ || int(paletteModel_->columns()) != columns || int(paletteModel_->rows()) != rows) {
-            paletteParser_.reset();
-            paletteModel_ = std::make_unique<TerminalModel>(std::size_t(columns), std::size_t(rows), 0);
-            paletteParser_ = std::make_unique<VtParser>(*paletteModel_);
+        palettePane_.draw(columns, rows, palette_.drawing(columns, rows));
+    }
+
+    // A terminal from the list, shown from where its replay ends (what it had written when
+    // listed).
+    void showTerminal(const std::string &id) {
+        std::uint64_t end = 0;
+        for (const auto &e : terminals_) {
+            if (e.id == id) {
+                end = e.outputEnd;
+            }
         }
-        paletteParser_->feed(palette_.drawing(columns, rows));
+        openTerminal(id, 0, end);
     }
 
     // What the palette chose ("id" or "id:words").
@@ -976,13 +998,7 @@ private:
         const std::string words = colon == std::string::npos ? std::string() : chosen.substr(colon + 1);
         paletteOpen_ = false;
         if (id == "switch") {
-            std::uint64_t end = 0;
-            for (const auto &e : terminals_) {
-                if (e.id == words) {
-                    end = e.outputEnd;
-                }
-            }
-            openTerminal(words, 0, end);
+            showTerminal(words);
         }
         else if (id == "new") {
             openTerminal({}, 0);
@@ -1004,14 +1020,7 @@ private:
             const auto &list = sideMenu_.content().terminals;
             for (std::size_t i = 0; i < list.size(); ++i) {
                 if (list[i].id == currentId_) {
-                    const auto &to = list[(i + (id == "next" ? 1 : list.size() - 1)) % list.size()];
-                    std::uint64_t end = 0;
-                    for (const auto &e : terminals_) {
-                        if (e.id == to.id) {
-                            end = e.outputEnd;
-                        }
-                    }
-                    openTerminal(to.id, 0, end);
+                    showTerminal(list[(i + (id == "next" ? 1 : list.size() - 1)) % list.size()].id);
                     break;
                 }
             }
@@ -1064,12 +1073,7 @@ private:
     void drawMenu() {
         const int columns = std::max(16, std::min(40, screen_->columns() * 3 / 4));
         const int rows = std::max(4, screen_->rows());
-        if (!menuModel_ || int(menuModel_->columns()) != columns || int(menuModel_->rows()) != rows) {
-            menuParser_.reset();
-            menuModel_ = std::make_unique<TerminalModel>(std::size_t(columns), std::size_t(rows), 0);
-            menuParser_ = std::make_unique<VtParser>(*menuModel_);
-        }
-        menuParser_->feed(sideMenu_.drawing(columns, rows));
+        menuPane_.draw(columns, rows, sideMenu_.drawing(columns, rows));
     }
 
     void choose(const mobile::SideMenu::Choice &choice) {
@@ -1085,13 +1089,7 @@ private:
         case Action::Switch:
             menuOpen_ = false;
             if (choice.id != currentId_) {
-                std::uint64_t end = 0;
-                for (const auto &e : terminals_) {
-                    if (e.id == choice.id) {
-                        end = e.outputEnd;
-                    }
-                }
-                openTerminal(choice.id, 0, end);
+                showTerminal(choice.id);
             }
             break;
         case Action::New:
@@ -1304,10 +1302,7 @@ private:
     // The palette, drawn over the whole terminal.
     mobile::Palette palette_;
     bool paletteOpen_ = false;
-    std::unique_ptr<TerminalModel> paletteModel_;
-    std::unique_ptr<VtParser> paletteParser_;
-    std::unique_ptr<TerminalModel> menuModel_;
-    std::unique_ptr<VtParser> menuParser_;
+    Pane palettePane_, menuPane_;
     // Files to and from the computer (app/mobile/filetransfers.h), through this connection and
     // this palette.
     FileTransfers::Host transfersHost() {
