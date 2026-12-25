@@ -9,7 +9,6 @@
 #include "terminalmodel.h"
 #include "fling.h"
 #include "scrollrecord.h"
-#include "touchfilter.h"
 #include "touchgesture.h"
 #include "vtparser.h"
 #include "windowicon.h"
@@ -19,7 +18,6 @@
 #include <SDL_ttf.h>
 
 #include <algorithm>
-#include <map>
 #include <cmath>
 #include <functional>
 #include <memory>
@@ -424,7 +422,6 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
     Fling fling; // A scroll thrown with the finger goes on after it lifts.
     ScrollRecord scrollRecord; // For a bug report: what touch scrolling did.
     SDL_TouchID touchDevice = 0; // The device the fingers being followed are on.
-    std::map<SDL_FingerID, TouchFilter> touchFilters; // One for each finger down.
     double touchAt = 0; // When the finger event being handled happened (its own time, seconds).
     const auto seconds = [] { return double(SDL_GetTicks64()) / 1000; };
     const auto send = [&](const std::string &bytes) {
@@ -761,7 +758,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         int width = 0, height = 0;
         SDL_GetWindowSize(window.get(), &width, &height);
         const double x = double(event.tfinger.x) * width;
-        double y = double(event.tfinger.y) * height;
+        const double y = double(event.tfinger.y) * height;
         const auto id = event.tfinger.fingerId;
         const auto now = SDL_GetTicks64();
         // The event's own time: Android delivers several moves at once, and their handling time
@@ -778,20 +775,6 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         }
         else if (touch.active() && event.tfinger.touchId != touchDevice) {
             return true;
-        }
-        // A position the phone got wrong (src/frontend/touchfilter.h) is not followed.
-        if (event.type == SDL_FINGERDOWN) {
-            touchFilters[id].down(y);
-        }
-        else if (event.type == SDL_FINGERMOTION) {
-            const auto kept = touchFilters[id].move(y, event.tfinger.y <= 0 || event.tfinger.y >= 1);
-            if (!kept) {
-                return true;
-            }
-            y = *kept;
-        }
-        else {
-            touchFilters.erase(id);
         }
         const auto area = areas();
         int drawableWidth = 0, drawableHeight = 0;
