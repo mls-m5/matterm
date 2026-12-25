@@ -8,6 +8,7 @@
 #include "sdlinput.h"
 #include "terminalmodel.h"
 #include "fling.h"
+#include "scrollrecord.h"
 #include "touchgesture.h"
 #include "vtparser.h"
 #include "windowicon.h"
@@ -324,6 +325,22 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
                 copyAllNow();
             }
         }
+        std::function<void(bool)> recordNow;
+        std::function<bool()> recordingNow;
+        std::function<void()> copyRecordNow;
+        void recordScroll(bool on) override {
+            if (recordNow) {
+                recordNow(on);
+            }
+        }
+        bool recordingScroll() const override {
+            return recordingNow && recordingNow();
+        }
+        void copyScrollRecord() override {
+            if (copyRecordNow) {
+                copyRecordNow();
+            }
+        }
         void scrollTo(int end) override {
             if (end < 0) {
                 terminal.scrollToOldest();
@@ -400,6 +417,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
     };
     screen.zoomNow = zoom;
     Fling fling; // A scroll thrown with the finger goes on after it lifts.
+    ScrollRecord scrollRecord; // For a bug report: what touch scrolling did.
     double touchAt = 0; // When the finger event being handled happened (its own time, seconds).
     const auto seconds = [] { return double(SDL_GetTicks64()) / 1000; };
     const auto send = [&](const std::string &bytes) {
@@ -574,6 +592,25 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         }
         noteUntil = SDL_GetTicks64() + 1500;
     };
+    screen.recordNow = [&](bool on) {
+        if (on) {
+            int w = 0, h = 0, dw = 0, dh = 0;
+            SDL_GetWindowSize(window.get(), &w, &h);
+            SDL_GetRendererOutputSize(SDL_GetRenderer(window.get()), &dw, &dh);
+            scrollRecord.start(backend.cellHeight(), h > 0 ? double(dh) / h : 1);
+        }
+        else {
+            scrollRecord.stop();
+        }
+    };
+    screen.recordingNow = [&] { return scrollRecord.on(); };
+    screen.copyRecordNow = [&] {
+        const std::string json = scrollRecord.json();
+        note = SDL_SetClipboardText(json.c_str()) == 0
+                   ? " Copied the scroll record (" + std::to_string(scrollRecord.size()) + " rows) "
+                   : " Could not copy: " + std::string(SDL_GetError()).substr(0, 40) + " ";
+        noteUntil = SDL_GetTicks64() + 2000;
+    };
     screen.noteNow = [&](const std::string &text) {
         note = " " + text.substr(0, 60) + " ";
         noteUntil = SDL_GetTicks64() + 2000;
@@ -639,6 +676,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
                 };
                 switch (action.kind) {
                 case Kind::Scroll:
+                    scrollRecord.scrolled(seconds(), "drag", action.amount * rowsPerUnit);
                     touchScroll(action.amount * rowsPerUnit);
                     fling.moved(action.amount * rowsPerUnit, touchAt);
                     break;
@@ -866,6 +904,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         if (event.type == SDL_FINGERDOWN) {
             fling.stop(); // A touch catches a thrown scroll.
         }
+        scrollRecord.finger(touchAt, event.type == SDL_FINGERDOWN ? 'd' : event.type == SDL_FINGERMOTION ? 'm' : 'u', y);
         const bool lastFinger = event.type == SDL_FINGERUP && touch.active();
         applyTouch(event.type == SDL_FINGERDOWN ? touch.down(int(id), x, y, now)
                    : event.type == SDL_FINGERMOTION
@@ -887,7 +926,9 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         }
         if (fling.active()) {
             const double now = seconds();
-            touchScroll(fling.step(now - flungAt));
+            const double rows = fling.step(now - flungAt);
+            scrollRecord.scrolled(now, "fling", rows);
+            touchScroll(rows);
             flungAt = now;
         }
         else {
@@ -1197,6 +1238,8 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         lastFrame = now;
         auto frame = model.frame(backend.cellHeight());
         frame.palette = &palette;
+        scrollRecord.frame(double(now) / 1000, model.viewport().targetOffset(), model.viewport().offset(),
+                           frame.verticalOffsetPixels, model.viewport().firstRow());
         if (selection) {
             if (selection->valid(model)) {
                 selection->apply(model, frame);

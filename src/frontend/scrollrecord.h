@@ -1,0 +1,107 @@
+#pragma once
+
+// A record of scrolling by touch, for finding out why a scroll jumps (the phone app's palette:
+// "Record scrolling", then "Copy the scroll record"). What the fingers did, what was scrolled by
+// them and by a throw, and what each frame showed, as JSON to paste into a bug report. Only the
+// newest kMaxRows rows are kept. Pure, unit-tested.
+//
+// Rows (arrays, the first item says which):
+//   ["F", t, kind, y]                       a finger event: its own time (s), d/m/u, y (window units)
+//   ["S", t, source, rows]                  scrolled: "drag" or "fling", by rows (+: towards older)
+//   ["V", t, target, shown, px, first]      a frame: the viewport's target and shown offsets (rows
+//                                           from the bottom), the pixel offset drawn, the first row
+// t of S and V rows is when it was handled (s, the same clock as the fingers').
+
+#include <cmath>
+#include <cstdio>
+#include <deque>
+#include <string>
+
+namespace frontend {
+
+class ScrollRecord {
+public:
+    static constexpr std::size_t kMaxRows = 6000;
+
+    void start(int cellHeight, double scale) {
+        rows_.clear();
+        on_ = true;
+        cellHeight_ = cellHeight;
+        scale_ = scale;
+        last_.clear();
+    }
+    void stop() {
+        on_ = false;
+    }
+    bool on() const {
+        return on_;
+    }
+    std::size_t size() const {
+        return rows_.size();
+    }
+
+    void finger(double t, char kind, double y) {
+        if (on_) {
+            add("[\"F\"," + number(t) + ",\"" + std::string(1, kind) + "\"," + number(y) + "]");
+        }
+    }
+    void scrolled(double t, const char *source, double rows) {
+        if (on_) {
+            add("[\"S\"," + number(t) + ",\"" + source + "\"," + number(rows) + "]");
+        }
+    }
+    // Only frames that differ from the one before are kept.
+    void frame(double t, double target, double shown, double px, std::size_t first) {
+        if (!on_) {
+            return;
+        }
+        const std::string values =
+            number(target) + "," + number(shown) + "," + number(px) + "," + std::to_string(first);
+        if (values == last_) {
+            return;
+        }
+        last_ = values;
+        add("[\"V\"," + number(t) + "," + values + "]");
+    }
+
+    std::string json() const {
+        std::string out = "{\"format\":\"matterm-scroll-record-1\",\"cellHeight\":" + std::to_string(cellHeight_) +
+                          ",\"pixelsPerWindowUnit\":" + number(scale_) + ",\"rows\":[\n";
+        for (std::size_t i = 0; i < rows_.size(); ++i) {
+            out += rows_[i];
+            out += i + 1 < rows_.size() ? ",\n" : "\n";
+        }
+        return out + "]}\n";
+    }
+
+private:
+    static std::string number(double v) {
+        if (!std::isfinite(v)) {
+            return "null";
+        }
+        char text[400];
+        std::snprintf(text, sizeof text, "%.4f", v);
+        std::string s = text;
+        while (s.size() > 1 && s.back() == '0') {
+            s.pop_back();
+        }
+        if (s.back() == '.') {
+            s.pop_back();
+        }
+        return s == "-0" ? "0" : s;
+    }
+    void add(std::string row) {
+        rows_.push_back(std::move(row));
+        if (rows_.size() > kMaxRows) {
+            rows_.pop_front();
+        }
+    }
+
+    bool on_ = false;
+    int cellHeight_ = 0;
+    double scale_ = 1;
+    std::deque<std::string> rows_;
+    std::string last_;
+};
+
+} // namespace frontend

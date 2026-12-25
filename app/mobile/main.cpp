@@ -960,6 +960,13 @@ private:
         if (!publicKey_.empty()) {
             items.push_back({"Copy this phone's public key", "copy-key"});
         }
+        // For a bug report: what touch scrolling did, as JSON (src/frontend/scrollrecord.h).
+        if (screen_->recordingScroll()) {
+            items.push_back({"Copy the scroll record (and stop recording)", "record-copy"});
+        }
+        else {
+            items.push_back({"Record scrolling (for a bug report)", "record-start"});
+        }
         items.push_back({"About matterm", "about"});
         items.push_back({"Larger text", "larger"});
         items.push_back({"Smaller text", "smaller"});
@@ -1024,6 +1031,14 @@ private:
                     break;
                 }
             }
+        }
+        else if (id == "record-start") {
+            screen_->recordScroll(true);
+            note("Recording scrolling: scroll, then Copy the scroll record in the palette");
+        }
+        else if (id == "record-copy") {
+            screen_->recordScroll(false);
+            screen_->copyScrollRecord();
         }
         else if (id == "select-all") {
             screen_->selectAll();

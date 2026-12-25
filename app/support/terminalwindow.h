@@ -52,6 +52,11 @@ public:
     virtual void copyAll() {}
     // Scrolls to the oldest line (-1) or back to the newest output (+1).
     virtual void scrollTo(int end) { (void)end; }
+    // A record of touch scrolling for a bug report (src/frontend/scrollrecord.h): started afresh
+    // or stopped; copied to the clipboard as JSON.
+    virtual void recordScroll(bool on) { (void)on; }
+    virtual bool recordingScroll() const { return false; }
+    virtual void copyScrollRecord() {}
 };
 
 class TerminalWindowHost {

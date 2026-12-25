@@ -93,6 +93,10 @@ The phone's interface:
   where to save it. *Send a file to the computer* asks Android for the file, then which folder (the
   terminal's or one under it); a file that is there already is replaced only after a yes. Both go
   through the daemon (docs/PROTOCOL.md, 1.3.8), on the app's ssh connection.
+- **A scroll record** (palette, for a bug report): *Record scrolling*, scroll as when it went wrong,
+  then *Copy the scroll record*: the clipboard gets JSON with every finger event (its own time and
+  place), what was scrolled by the finger and by a throw, and what each frame showed
+  (src/frontend/scrollrecord.h).
 - **In the background**: while a connection is up the phone shows a quiet notification ("Connected
   to …", with the forwarded ports), and Android keeps the app going behind other apps: a browser on
   the phone can use the forwarded ports, and the terminal is there when one comes back (tapping the
