@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The notification's icon while a connection is kept: a prompt, white on clear (Android
+     colours it). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M3,6.5L4.5,5L10,10.5L4.5,16L3,14.5L7,10.5Z M11,16h10v2h-10Z" />
+</vector>

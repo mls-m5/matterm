@@ -251,6 +251,7 @@ public:
             connect(true);
         }
         takeDocuments();
+        keepAlive();
         // What a link's callback decided, done now that no callback runs.
         // In order: two can come from one frame (the connection lost, and with it the
         // terminal's stream), and neither may hide the other.
@@ -1442,6 +1443,52 @@ private:
             });
     }
 
+    // While a connection is up (or being made again) the phone shows a notification and Android
+    // lets the app go on in the background (MattermActivity.connection, ConnectionService):
+    // forwarded ports stay open for the browser, and the terminal for coming back to. The
+    // connection itself runs on SshLink's thread, which goes on while the window is away.
+    void keepAlive() {
+        std::string title, text;
+        if ((state_ == State::Ssh || state_ == State::Waiting) && computer_ < computers_.size()) {
+            const auto &c = computers_[computer_];
+            const bool up = state_ == State::Ssh && ssh_ && ssh_->connected();
+            title = (up ? "Connected to " : "Connecting to ") + c.name;
+            text = c.forwards.empty() ? std::string("Tap to show the terminal")
+                                      : "Ports: " + mobile::formatForwards(c.forwards);
+        }
+        const std::string now = title + "\n" + text;
+        if (now == keptAlive_) {
+            return;
+        }
+        keptAlive_ = now;
+        if (smoking_) {
+            std::cout << "kept alive: " << (title.empty() ? std::string("no") : title + "; " + text) << "\n";
+        }
+#ifdef __ANDROID__
+        auto *env = static_cast<JNIEnv *>(SDL_AndroidGetJNIEnv());
+        auto activity = static_cast<jobject>(SDL_AndroidGetActivity());
+        if (!env || !activity) {
+            return;
+        }
+        jclass type = env->GetObjectClass(activity);
+        jmethodID method = env->GetMethodID(type, "connection", "(Ljava/lang/String;Ljava/lang/String;)V");
+        jstring jtitle = title.empty() ? nullptr : env->NewStringUTF(title.c_str());
+        jstring jtext = env->NewStringUTF(text.c_str());
+        if (method) {
+            env->CallVoidMethod(activity, method, jtitle, jtext);
+        }
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+        if (jtitle) {
+            env->DeleteLocalRef(jtitle);
+        }
+        env->DeleteLocalRef(jtext);
+        env->DeleteLocalRef(type);
+        env->DeleteLocalRef(activity);
+#endif
+    }
+
 #ifdef __ANDROID__
     // The system's file picker (MattermActivity.pickDocument): its answer comes back through
     // Java_..._nativeDocument into documents(), taken by takeDocuments() in tick().
@@ -1606,6 +1653,7 @@ private:
     std::vector<mobile::Computer> computers_;
     std::string publicKey_;
     State state_ = State::Menu;
+    std::string keptAlive_ = "\n"; // keepAlive()'s last title and text (none).
     std::unique_ptr<ScriptedLink> menu_, demo_;
 #ifdef MATTERM_MOBILE_LOCAL_SHELL
     std::unique_ptr<PtyLink> local_;

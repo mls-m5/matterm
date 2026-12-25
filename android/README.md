@@ -93,8 +93,14 @@ The phone's interface:
   where to save it. *Send a file to the computer* asks Android for the file, then which folder (the
   terminal's or one under it); a file that is there already is replaced only after a yes. Both go
   through the daemon (docs/PROTOCOL.md, 1.3.8), on the app's ssh connection.
-- **Away for a while**: Android may end the app while it is in the background (it wants the memory).
-  The app remembers the computer and the terminal it showed, and connects to them again when it starts;
+- **In the background**: while a connection is up the phone shows a quiet notification ("Connected
+  to …", with the forwarded ports), and Android keeps the app going behind other apps: a browser on
+  the phone can use the forwarded ports, and the terminal is there when one comes back (tapping the
+  notification). Disconnect removes it. From Android 13 the app asks once for leave to show
+  notifications; without it the app is kept all the same (the notification is then only in the
+  system's list of running apps).
+- **Away for a while**: Android may still end the app (it wants the memory, or the app was swiped
+  away from the recent apps). The app remembers the computer and the terminal it showed, and connects to them again when it starts;
   after Disconnect it starts on the list.
 - **Updating matterm on the computer**: when connecting, a matterm older than the app's is replaced by
   the app's matmux and daemon (the new daemon takes the running terminals over, nothing ends). The copy
@@ -214,5 +220,6 @@ getting only what it wrote meanwhile.
   callback.
 - The key is in the app's private storage, not in the Android Keystore.
 - One terminal on the screen at a time (the side menu switches); no split panes on the phone.
-- If Android ends the app in the background, it starts again at the list; the terminal is still there
-  (choose the computer: `--last`).
+- In the background the connection and its ports go on, but the window does not: a lost connection
+  is made again, and files fetched or sent go on, only once the app is in front again. The phone's
+  sleep (Doze, screen off for long) may still stop the network; the app takes no wake lock.

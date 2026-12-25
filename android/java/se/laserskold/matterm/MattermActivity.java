@@ -1,6 +1,7 @@
 package se.laserskold.matterm;
 
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -99,6 +100,44 @@ public class MattermActivity extends SDLActivity {
         } catch (Exception e) {
             nativeDocument(purpose, -1, String.valueOf(e.getMessage()), -1);
         }
+    }
+
+    // Called from C++ (app/mobile/main.cpp, keepAlive) when a connection begins, changes or ends
+    // (title null): ConnectionService keeps the app going in the background meanwhile.
+    private boolean askedToNotify = false;
+
+    public void connection(String title, String text) {
+        runOnUiThread(() -> {
+            Intent intent = new Intent(this, ConnectionService.class);
+            if (title == null) {
+                stopService(intent);
+                return;
+            }
+            // From Android 13 the notification needs a permission; the service is kept without it
+            // (the notification is then only in the system's list of running apps).
+            if (Build.VERSION.SDK_INT >= 33 && !askedToNotify &&
+                checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                askedToNotify = true;
+                requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, REQUEST);
+            }
+            intent.putExtra(ConnectionService.TITLE, title);
+            intent.putExtra(ConnectionService.TEXT, text);
+            try {
+                if (Build.VERSION.SDK_INT >= 26) {
+                    startForegroundService(intent);
+                } else {
+                    startService(intent);
+                }
+            } catch (Exception e) {
+                // Not allowed now (the app is not in front): the connection goes on without it.
+            }
+        });
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopService(new Intent(this, ConnectionService.class));
+        super.onDestroy();
     }
 
     private static native void nativeDocument(int purpose, int fd, String name, long size);
