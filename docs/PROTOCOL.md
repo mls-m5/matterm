@@ -673,6 +673,6 @@ answer is one or more `FileList` (paths relative to the resolved folder) until o
 file is there and `overwrite` is not set; `end` moves the part into place (checked again). Errors are
 `ControlError` code 6 `FileFailed` with the reason. Requests may be sent ahead without waiting; the
 replies come in order (the app keeps 8 pieces on the way). Only a control connection of the socket's
-owner (who can read and write the same files in a shell); an exposed (web) connection is refused and
+owner (who can read and write the same files in a shell); an exposed (web) connection is refused (`NotControl`) and
 closed. An older daemon answers `BadMessage`; the phone app updates an older matterm on the computer when it
 connects (its own matmux and daemon, which take the terminals over), so it rarely meets one.

@@ -371,7 +371,7 @@ private:
         if (mode_ == Mode::Control) {
             return true;
         }
-        controlError(ControlErrorCode::BadMessage, "not available to this connection");
+        controlError(ControlErrorCode::NotControl, "not available to this connection");
         closeAfterFlush();
         return false;
     }

@@ -138,21 +138,19 @@ public:
         const auto found = std::vector<Ranked>(all.begin() + std::min<std::ptrdiff_t>(first_, std::ptrdiff_t(all.size())), all.end());
         for (std::size_t i = 0; i < found.size() && int(i) + 1 < rows; ++i) {
             const char *style = int(i) + first_ == highlight_ ? "\x1b[7m" : "";
-            if (int(i) + 1 < rows) {
-                const auto &item = *found[i].item;
-                const int room = columns - 3 - (item.detail.empty() ? 0 : int(cellsOf(item.detail)) + 2);
-                out += "\x1b[" + std::to_string(i + 2) + ";1H" + style + "   ";
-                if (room >= 8 || item.detail.empty()) {
-                    out += marked(item.label, found[i].match.offsets, std::max(room, 1), style);
-                    if (!item.detail.empty()) {
-                        out += "  \x1b[2m" + item.detail + "\x1b[0m" + style;
-                    }
+            const auto &item = *found[i].item;
+            const int room = columns - 3 - (item.detail.empty() ? 0 : int(cellsOf(item.detail)) + 2);
+            out += "\x1b[" + std::to_string(i + 2) + ";1H" + style + "   ";
+            if (room >= 8 || item.detail.empty()) {
+                out += marked(item.label, found[i].match.offsets, std::max(room, 1), style);
+                if (!item.detail.empty()) {
+                    out += "  \x1b[2m" + item.detail + "\x1b[0m" + style;
                 }
-                else {
-                    out += marked(item.label, found[i].match.offsets, columns - 3, style);
-                }
-                out += "\x1b[0m";
             }
+            else {
+                out += marked(item.label, found[i].match.offsets, columns - 3, style);
+            }
+            out += "\x1b[0m";
         }
         if (found.empty()) {
             line(1, "   Nothing matches.", "\x1b[2m");
@@ -258,7 +256,9 @@ private:
     std::vector<Item> items_;
     std::string title_;
     bool askOnly_ = false;
-    mutable int first_ = 0; // The first one drawn.
+    // The first one drawn: set while drawing, so that tap() finds the row tapped among what was
+    // on the screen.
+    mutable int first_ = 0;
     std::string filter_;
     int highlight_ = 0;
     std::optional<Item> asking_;

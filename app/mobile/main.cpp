@@ -563,7 +563,6 @@ private:
         return std::make_unique<ScriptedLink>(config, Script(), std::move(program));
     }
 
-    // Back to the list: whatever ran left its modes (alternate screen, mouse), so reset first.
     // What start() connects to again: the computer and the terminal shown.
     void remember() {
         rememberedId_ = currentId_;
@@ -572,11 +571,15 @@ private:
         }
     }
 
+    // Back to the list: whatever ran left its modes (alternate screen, mouse), so reset first.
     void showMenu(const std::string &notice) {
         std::error_code ignored;
         std::filesystem::remove(path("resume"), ignored); // On the list: nothing to come back to.
         dropTerminal();
         files_.reset();
+        dropOutgoing();
+        pendingFetch_.clear();
+        listedFolder_.clear();
         calls_.clear();
         ssh_.reset();
         demo_.reset();
