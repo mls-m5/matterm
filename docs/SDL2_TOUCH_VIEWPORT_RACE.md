@@ -95,22 +95,8 @@ No report was found about the threading side: the watch reading the viewport on 
 not the render thread, while the application changes it. SDL3 does not have the problem; SDL2 does,
 in every version since 2.0.7.
 
-## Draft of an upstream report
+## Not reported upstream
 
-> **SDL2: finger events are rescaled by the render viewport of the moment from the event's thread
-> (race on Android)**
->
-> `SDL_RendererEventWatch` maps `tfinger.x/y` into `renderer->viewport`. It runs in
-> `SDL_PushEvent`, on the thread that sends the event. On Android that is the UI thread, while the
-> application renders, and changes the viewport, on its own thread. An application that draws parts
-> of a frame with other viewports gets some finger events scaled by a viewport it had set only for a
-> moment, or clamped to 0 or 1.
->
-> Seen on Android with SDL 2.30.9: a slow drag jumped, because about one motion event in eight had
-> `y` scaled by window height / viewport height. Reproduced on desktop with SDL 2.26.5: set a
-> viewport, push a finger event, reset the viewport, poll. The event comes out scaled.
->
-> Workaround: an event filter runs before the watches, so it can save the position (we store it in
-> `dx`/`dy`). SDL3 no longer rewrites the events, so this is SDL2-only. A fix could be to apply the
-> mapping when the event is taken from the queue on the application's thread, or to document that
-> touch coordinates in SDL2 depend on the viewport at the time of the event.
+SDL3 no longer rewrites the events, and SDL2 only gets maintenance, so this is noted here instead of
+reported. On a move to SDL3, `keepFingerPosition` goes: finger events then come as they were sent,
+relative to the window, and the filter is no longer needed.

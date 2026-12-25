@@ -55,7 +55,7 @@ namespace {
 // it draws (the row of extra keys, notes): a finger then came out up to a ninth off, or at the
 // edge, and a slow scroll jumped back and forth. This filter runs before that watch and keeps the
 // position as it came in dx and dy, which nothing here uses otherwise; the touch handling reads
-// it there.
+// it there. The whole story: docs/SDL2_TOUCH_VIEWPORT_RACE.md (SDL3 no longer does this).
 int SDLCALL keepFingerPosition(void *, SDL_Event *event) {
     if (event->type == SDL_FINGERDOWN || event->type == SDL_FINGERUP || event->type == SDL_FINGERMOTION) {
         event->tfinger.dx = event->tfinger.x;

@@ -117,7 +117,7 @@ $ANDROID_HOME/ndk/*/ndk-stack -sym build-android/symbols/arm64-v8a -i crash.txt
   (`src/frontend/fling.h`). SDL's renderer rescales finger events by its viewport of the moment,
   from the thread that sends them, while the window draws with other viewports: the window keeps
   each finger's position in an event filter that runs first (`keepFingerPosition` in
-  `app/support/terminalwindow.cpp`). The scroll record's format is described in
+  `app/support/terminalwindow.cpp`; the whole story in docs/SDL2_TOUCH_VIEWPORT_RACE.md). The scroll record's format is described in
   `src/frontend/scrollrecord.h` (its "A" rows are Android's own MotionEvents, from `MattermSurface`).
 - **Fonts**: characters JetBrains Mono lacks come first from the Noto symbol fonts shipped beside it,
   then from the phone's own fonts (/system/fonts), colour emoji too, one cell wide for now.
