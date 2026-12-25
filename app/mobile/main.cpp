@@ -194,15 +194,25 @@ public:
         else if (state_ == State::Ssh) {
             wasConnected_ = wasConnected_ || ssh_->connected();
             ssh_->poll();
+            // The daemon says when another window took the terminal (Replaced, "session taken
+            // over"); any other end of the stream (the phone slept and the stream timed out) is
+            // mended by attaching again, once the connection has had a moment to show it lives.
+            const bool takenOver = streamWhy_.find("Replaced") != std::string::npos ||
+                                   streamWhy_.find("taken over") != std::string::npos;
             if (streamClosedAt_ != 0 && state_ == State::Ssh && ssh_ && !ssh_->lost() && ssh_->connected() &&
-                now - streamClosedAt_ > 6000) {
-                // The connection answers: another window took the terminal; it can be taken
-                // back from where its output stopped here.
+                now - streamClosedAt_ > (takenOver ? 6000 : 1500)) {
                 streamClosedAt_ = 0;
-                takenId_ = currentId_;
+                const std::string id = currentId_;
                 dropTerminal();
-                say("This terminal is shown elsewhere now (" + streamWhy_ + ").");
-                say("Enter: take it back. ≡ or Cmd: another one.");
+                if (takenOver) {
+                    // It can be taken back from where its output stopped here.
+                    takenId_ = id;
+                    say("This terminal is shown elsewhere now (" + streamWhy_ + ").");
+                    say("Enter: take it back. ≡ or Cmd: another one.");
+                }
+                else {
+                    openTerminal(id, resumeOffset_); // Only what it wrote meanwhile comes.
+                }
             }
             if (terminal_) {
                 terminal_->tick();
