@@ -44,7 +44,7 @@ git push origin main v0.2.0     # the tag starts the release workflow
 ```
 
 Add `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt` (what changed, short) before the
-commit. The versionCode is major·10000 + minor·100 + patch (0.2.0: 200).
+commit. The versionCode is major·1000000 + minor·1000 + patch (0.2.0: 2000; above the commit counts that builds before 0.1.0 had).
 
 ## Adding matterm's own repository on the phone
 

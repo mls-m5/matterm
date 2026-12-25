@@ -15,7 +15,7 @@ Repo: https://github.com/mls-m5/matterm.git
 
 Builds:
   - versionName: 0.1.0
-    versionCode: 100
+    versionCode: 1000
     commit: v0.1.0
     submodules: true
     sudo:
@@ -32,4 +32,4 @@ Builds:
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
 CurrentVersion: 0.1.0
-CurrentVersionCode: 100
+CurrentVersionCode: 1000

@@ -180,14 +180,14 @@ javac -nowarn -encoding UTF-8 --release 8 -classpath "$platform" -d "$stage/clas
     $(find "$stage/classes" -name '*.class')
 
 # The manifest, the resources and the assets; then the code and libraries added.
-# VERSION (major.minor.patch) and its code major*10000 + minor*100 + patch, which the manifest
+# VERSION (major.minor.patch) and its code major*1000000 + minor*1000 + patch, which the manifest
 # says too (F-Droid reads them there).
 version_name=$(tr -d ' \n' < "$root/VERSION")
 case "$version_name" in
     [0-9]*.[0-9]*.[0-9]*) ;;
     *) echo "VERSION: not major.minor.patch: $version_name" >&2; exit 1 ;;
 esac
-version_code=$(echo "$version_name" | awk -F. '{ print $1 * 10000 + $2 * 100 + $3 }')
+version_code=$(echo "$version_name" | awk -F. '{ print $1 * 1000000 + $2 * 1000 + $3 }')
 grep -q "android:versionName=\"$version_name\"" "$root/android/AndroidManifest.xml" &&
     grep -q "android:versionCode=\"$version_code\"" "$root/android/AndroidManifest.xml" ||
     { echo "android/AndroidManifest.xml: versionName must be $version_name and versionCode $version_code (tools/release.sh)" >&2; exit 1; }
