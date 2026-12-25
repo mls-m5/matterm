@@ -27,8 +27,8 @@ constexpr std::uint16_t kControlVersion = 3;
 constexpr std::uint16_t kControlFormat = 1;
 constexpr std::uint16_t kControlBreaking = kControlVersion;
 constexpr std::uint16_t kControlAdditive =
-    7; // 2: activity; 3: create terminal; 4: end session; 5: bounded details;
-       // 6: handover; 7: when a terminal was last used (details).
+    8; // 2: activity; 3: create terminal; 4: end session; 5: bounded details;
+       // 6: handover; 7: when a terminal was last used (details); 8: files.
 constexpr std::size_t kMaxName = 64;
 constexpr std::size_t kMaxListed = 256;
 constexpr std::size_t kMaxPath = 4096;
@@ -112,6 +112,58 @@ struct HandOver {
     std::uint16_t minVersion = 1;
     std::uint16_t maxVersion = 1;
 };
+// Additive 1.3.8: files, for fetching from and sending to the computer the daemon runs on (the
+// phone app). One request type (0x4e) and one reply type (0xcd), each starting with an operation
+// byte, so that the last free types stay free. Only a control connection of the socket's owner,
+// who can read and write these files from a shell anyway; an exposed (web) connection cannot.
+// Paths are absolute. Requests may be sent ahead without waiting (the replies come in order).
+constexpr std::size_t kMaxFileChunk = 8192;   // Bytes of a file in one message.
+constexpr std::size_t kMaxFilePath = 2048;    // So that a path and a chunk fit one frame.
+constexpr std::size_t kMaxListedFiles = 10000; // Entries of a ListFiles, in all its replies.
+// The files and folders under `folder`, folders first and breadth first, without hidden folders
+// (".git") and node_modules, not following links to folders. Answered with FileList replies
+// until one has more = false.
+struct ListFiles {
+    std::string folder;
+};
+// Up to `length` (at most kMaxFileChunk) bytes of a file from `offset`: answered with FileData.
+struct ReadFile {
+    std::string path;
+    std::uint64_t offset = 0;
+    std::uint32_t length = kMaxFileChunk;
+};
+// A piece of a file being sent. The bytes go into "<path>.matterm-part" at `offset`; `begin`
+// starts it afresh (and fails when `path` exists unless `overwrite`), `end` moves it to `path`
+// when it is complete. A file of one piece has both. Answered with FileWritten.
+struct WriteFile {
+    std::string path;
+    std::uint64_t offset = 0;
+    bool begin = false;
+    bool end = false;
+    bool overwrite = false;
+    std::string data;
+};
+struct FileEntry {
+    std::string path; // Relative to the listed folder, '/' between folders.
+    bool folder = false;
+    std::uint64_t size = 0;
+};
+struct FileList {
+    std::string folder;     // The folder listed, as the daemon resolved it.
+    bool more = false;      // Another FileList follows for the same request.
+    bool truncated = false; // There were more than kMaxListedFiles.
+    std::vector<FileEntry> entries;
+};
+struct FileData {
+    std::uint64_t size = 0;   // The whole file's, now.
+    std::uint64_t offset = 0; // Where `data` starts; empty data at `size`: the end.
+    std::string data;
+};
+struct FileWritten {
+    std::uint64_t size = 0; // Bytes in the part file after this piece (the file's, after end).
+    bool done = false;      // `end` was done: the file is in place.
+};
+
 // Names a terminal so that it can be told apart in the lists (a laptop window, a browser). At
 // most 64 bytes of UTF-8 without control characters; empty removes the name.
 struct SetName { std::string id; std::string name; };
@@ -189,7 +241,8 @@ enum class ControlErrorCode : std::uint16_t {
     NotControl = 2,
     UnknownSession = 3,
     Busy = 4,
-    StartFailed = 5 // CreateSession: registry full or the shell did not start.
+    StartFailed = 5, // CreateSession: registry full or the shell did not start.
+    FileFailed = 6   // 1.3.8: a file could not be listed, read or written (the reason says why).
 };
 struct ControlError {
     ControlErrorCode code = ControlErrorCode::BadMessage;
@@ -209,7 +262,10 @@ using ControlRequest = std::variant<ControlHello,
                                     CreateTerminal,
                                     EndSession,
                                     GetSessionDetails,
-                                    HandOver>;
+                                    HandOver,
+                                    ListFiles,
+                                    ReadFile,
+                                    WriteFile>;
 using ControlReply = std::variant<ControlWelcome,
                                   SessionList,
                                   Status,
@@ -220,7 +276,10 @@ using ControlReply = std::variant<ControlWelcome,
                                   Activity,
                                   SessionEnded,
                                   SessionDetails,
-                                  HandOverReady>;
+                                  HandOverReady,
+                                  FileList,
+                                  FileData,
+                                  FileWritten>;
 
 // True for a first byte in the control range (either direction).
 inline bool isControlType(std::uint8_t type) { return (type & 0xf0) == 0x40 || (type & 0xf0) == 0xc0; }

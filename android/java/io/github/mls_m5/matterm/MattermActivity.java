@@ -1,8 +1,13 @@
 package io.github.mls_m5.matterm;
 
+import android.content.Intent;
+import android.database.Cursor;
 import android.graphics.Insets;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
+import android.provider.OpenableColumns;
 import android.view.WindowInsets;
 
 import org.libsdl.app.SDLActivity;
@@ -32,4 +37,69 @@ public class MattermActivity extends SDLActivity {
             mLayout.requestApplyInsets();
         }
     }
+
+    // Files to send to a computer and places to save fetched ones: the system's own picker
+    // (Storage Access Framework), so the app needs no permission to the phone's storage. The
+    // chosen document is opened here and its descriptor handed to the C++ side, which reads or
+    // writes it (app/mobile/main.cpp, takeDocuments) and closes it.
+    private static final int SEND = 1, SAVE = 2, REQUEST = 0x4d00;
+
+    // Called from C++ (any thread): SEND opens a document, SAVE creates one named `name`.
+    public void pickDocument(int purpose, String name) {
+        runOnUiThread(() -> {
+            Intent intent = new Intent(purpose == SEND ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType(purpose == SEND ? "*/*" : "application/octet-stream");
+            if (purpose == SAVE) {
+                intent.putExtra(Intent.EXTRA_TITLE, name);
+            }
+            try {
+                startActivityForResult(intent, REQUEST + purpose);
+            } catch (Exception e) {
+                nativeDocument(purpose, -1, "no file picker: " + e.getMessage(), -1);
+            }
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        if (request != REQUEST + SEND && request != REQUEST + SAVE) {
+            super.onActivityResult(request, result, data);
+            return;
+        }
+        int purpose = request - REQUEST;
+        Uri uri = data == null ? null : data.getData();
+        if (result != RESULT_OK || uri == null) {
+            nativeDocument(purpose, -1, "", -1); // Cancelled.
+            return;
+        }
+        String name = "";
+        long size = -1;
+        try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int n = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                int s = c.getColumnIndex(OpenableColumns.SIZE);
+                if (n >= 0 && !c.isNull(n)) {
+                    name = c.getString(n);
+                }
+                if (s >= 0 && !c.isNull(s)) {
+                    size = c.getLong(s);
+                }
+            }
+        } catch (Exception e) {
+            // The name and size are only shown.
+        }
+        try {
+            ParcelFileDescriptor file = getContentResolver().openFileDescriptor(uri, purpose == SEND ? "r" : "wt");
+            if (file == null) {
+                nativeDocument(purpose, -1, "the document could not be opened", -1);
+                return;
+            }
+            nativeDocument(purpose, file.detachFd(), name, size);
+        } catch (Exception e) {
+            nativeDocument(purpose, -1, String.valueOf(e.getMessage()), -1);
+        }
+    }
+
+    private static native void nativeDocument(int purpose, int fd, String name, long size);
 }

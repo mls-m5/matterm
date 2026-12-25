@@ -26,14 +26,26 @@ public:
         // choice is then id + ":" + the words.
         std::string ask;
         std::string initial;
+        // Shown dim after the label (a file's size), not searched.
+        std::string detail = {};
     };
 
-    // Opened afresh with these commands: nothing typed, the first one highlighted.
-    void open(std::vector<Item> items) {
+    // Opened afresh with these commands: nothing typed, the first one highlighted. `title` is
+    // shown before what is typed ("Fetch from ~/src").
+    void open(std::vector<Item> items, std::string title = {}) {
         items_ = std::move(items);
+        title_ = std::move(title);
         filter_.clear();
         asking_.reset();
+        askOnly_ = false;
         highlight_ = 0;
+    }
+    // Opened as just the question of `item` (Escape closes it): "File to send:".
+    void ask(Item item) {
+        open({});
+        askOnly_ = true;
+        answer_ = item.initial;
+        asking_ = std::move(item);
     }
     // The commands changed (the terminals were listed again); what is typed stays.
     void update(std::vector<Item> items) {
@@ -44,7 +56,7 @@ public:
     // "close" for Escape, else the chosen id (with ":" and the words for one that asks).
     std::optional<std::string> key(std::string_view bytes) {
         if (bytes == "\x1b" || bytes == "\x03") {
-            if (asking_) {
+            if (asking_ && !askOnly_) {
                 asking_.reset();
                 return std::nullopt;
             }
@@ -79,7 +91,7 @@ public:
                     highlight_ = 0;
                 }
             }
-            else if (static_cast<unsigned char>(c) >= 0x20 && line.size() < 100) {
+            else if (static_cast<unsigned char>(c) >= 0x20 && line.size() < (asking_ ? 2000u : 100u)) {
                 line += c;
                 if (!asking_) {
                     highlight_ = 0;
@@ -98,7 +110,7 @@ public:
             return std::nullopt;
         }
         const auto found = matches();
-        const int index = row - 1;
+        const int index = row - 1 + first_;
         if (index < 0 || index >= int(found.size())) {
             return std::nullopt;
         }
@@ -116,16 +128,30 @@ public:
         };
         if (asking_) {
             line(0, " " + asking_->ask + " " + answer_ + "_", "\x1b[1m");
-            line(1, "   Enter: " + asking_->label + "   Escape: back", "\x1b[2m");
+            line(1, "   Enter: " + asking_->label + (askOnly_ ? "   Escape: stop" : "   Escape: back"), "\x1b[2m");
             return out;
         }
-        line(0, " > " + filter_ + "_", "\x1b[1m");
-        const auto found = ranked();
+        line(0, (title_.empty() ? std::string() : " " + title_) + " > " + filter_ + "_", "\x1b[1m");
+        const auto all = ranked();
+        // The highlighted one stays in sight (arrows down a long list of files).
+        first_ = std::max(0, std::min(highlight_ - (rows - 2), int(all.size()) - (rows - 1)));
+        const auto found = std::vector<Ranked>(all.begin() + std::min<std::ptrdiff_t>(first_, std::ptrdiff_t(all.size())), all.end());
         for (std::size_t i = 0; i < found.size() && int(i) + 1 < rows; ++i) {
-            const char *style = int(i) == highlight_ ? "\x1b[7m" : "";
+            const char *style = int(i) + first_ == highlight_ ? "\x1b[7m" : "";
             if (int(i) + 1 < rows) {
-                out += "\x1b[" + std::to_string(i + 2) + ";1H" + style + "   " +
-                       marked(found[i].item->label, found[i].match.offsets, columns - 3, style) + "\x1b[0m";
+                const auto &item = *found[i].item;
+                const int room = columns - 3 - (item.detail.empty() ? 0 : int(cellsOf(item.detail)) + 2);
+                out += "\x1b[" + std::to_string(i + 2) + ";1H" + style + "   ";
+                if (room >= 8 || item.detail.empty()) {
+                    out += marked(item.label, found[i].match.offsets, std::max(room, 1), style);
+                    if (!item.detail.empty()) {
+                        out += "  \x1b[2m" + item.detail + "\x1b[0m" + style;
+                    }
+                }
+                else {
+                    out += marked(item.label, found[i].match.offsets, columns - 3, style);
+                }
+                out += "\x1b[0m";
             }
         }
         if (found.empty()) {
@@ -221,7 +247,18 @@ private:
         return item.id;
     }
 
+    static std::size_t cellsOf(const std::string &text) {
+        std::size_t cells = 0;
+        for (const char c : text) {
+            cells += (static_cast<unsigned char>(c) & 0xc0) != 0x80;
+        }
+        return cells;
+    }
+
     std::vector<Item> items_;
+    std::string title_;
+    bool askOnly_ = false;
+    mutable int first_ = 0; // The first one drawn.
     std::string filter_;
     int highlight_ = 0;
     std::optional<Item> asking_;

@@ -649,3 +649,30 @@ then End, and waits for Taken (15 s). It reads and writes no PTY meanwhile. Only
 copies of the PTYs without a signal, drops its clients (they attach again by themselves, with their offsets), leaves the
 sockets and lock files to the taker and exits. Anything else (a timeout, the taker gone) and it carries on as before. The
 taker answers on the old sockets from then on, and on its own.
+
+**Control version 1.3.8 (additive): files.** The phone app fetches files from the computer and sends
+files to it through the daemon (`src/daemon/files.cpp`, `src/mobile/filesession.h`). One request type
+and one reply type, each followed by an operation byte, so that the last free types (0x4f, 0xce, 0xcf)
+stay free:
+
+| Type | Operation | Message | Fields |
+| --- | --- | --- | --- |
+| 0x4e | 1 | ListFiles | string folder |
+| 0x4e | 2 | ReadFile | string path, u64 offset, u32 length (1..8192) |
+| 0x4e | 3 | WriteFile | string path, u64 offset, u8 flags (1 begin, 2 end, 4 overwrite), u16 n, n bytes |
+| 0xcd | 1 | FileList | string folder, u8 flags (1 more, 2 truncated), u16 n, n x (string path, u8 folder, u64 size) |
+| 0xcd | 2 | FileData | u64 size, u64 offset, u16 n, n bytes |
+| 0xcd | 3 | FileWritten | u64 size, u8 done |
+
+Paths are absolute, at most 2048 bytes, so that a path and a piece of 8 KiB fit one frame. `ListFiles`
+lists the folder breadth first, folders before files in each folder, at most 10000 entries (and 2 s):
+hidden folders and `node_modules` are listed but not entered, links to folders are not followed. The
+answer is one or more `FileList` (paths relative to the resolved folder) until one has `more` = 0.
+`ReadFile` answers a piece; an empty piece at `size` is the end. `WriteFile` writes into
+`<path>.matterm-part`: `begin` (offset 0) creates it afresh and is refused with reason `exists` when the
+file is there and `overwrite` is not set; `end` moves the part into place (checked again). Errors are
+`ControlError` code 6 `FileFailed` with the reason. Requests may be sent ahead without waiting; the
+replies come in order (the app keeps 8 pieces on the way). Only a control connection of the socket's
+owner (who can read and write the same files in a shell); an exposed (web) connection is refused and
+closed. An older daemon answers `BadMessage`; the app says that files need 1.3.8 and offers to update
+matterm on the computer (its own matmux and daemon, which take the terminals over).

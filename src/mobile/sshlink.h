@@ -35,6 +35,10 @@ struct SshSetup {
     // (src/mobile/remotescript.h downloadScript); empty: none.
     std::string release;
     std::string releaseBase;
+    // Install (or download) this app's programs even when the computer has a matmux: for a
+    // computer whose matterm is older than the app (asked first, like any install). The new
+    // daemon takes the old one's terminals over without ending them.
+    bool reinstall = false;
 };
 
 class SshLink final : public TerminalLink {

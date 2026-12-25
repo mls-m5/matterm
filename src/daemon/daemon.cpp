@@ -3,6 +3,7 @@
 
 #include "control.h"
 #include "framing.h"
+#include "files.h"
 #include "handover.h"
 #include "message.h"
 #include "paneprobe.h"
@@ -364,6 +365,33 @@ private:
         d_.previews.erase(m.id);
         d_.schedulePreviewExpiry();
         reply(SessionEnded{m.id});
+    }
+    // Files (1.3.8): the socket owner's control connections only.
+    bool filesAllowed() {
+        if (mode_ == Mode::Control) {
+            return true;
+        }
+        controlError(ControlErrorCode::BadMessage, "not available to this connection");
+        closeAfterFlush();
+        return false;
+    }
+    void handle(const ListFiles &m) {
+        if (!filesAllowed()) return;
+        std::string error;
+        const auto replies = listFiles(m.folder, error);
+        if (replies.empty()) {
+            controlError(ControlErrorCode::FileFailed, error.substr(0, 250));
+            return;
+        }
+        for (const auto &r : replies) reply(r);
+    }
+    void handle(const ReadFile &m) {
+        if (!filesAllowed()) return;
+        std::visit([this](const auto &r) { reply(r); }, readFile(m));
+    }
+    void handle(const WriteFile &m) {
+        if (!filesAllowed()) return;
+        std::visit([this](const auto &r) { reply(r); }, writeFile(m));
     }
     void handle(const GetSessionDetails &m) {
         if (mode_ != Mode::Control || d_.config.version.format != 1 ||

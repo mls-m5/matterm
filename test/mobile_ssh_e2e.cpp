@@ -14,6 +14,8 @@
 // user's own matterm. Usage: mobile_ssh_e2e WORKDIR MATMUX MATTERM-DAEMON
 #include "clientsession.h"
 #include "control.h"
+#include "filesession.h"
+#include <fcntl.h>
 #include "sshlink.h"
 #include "unixchannel.h"
 
@@ -365,6 +367,48 @@ int main(int argc, char **argv) {
             check(shows("after-55"), "5. tabs: attaching replays the terminal");
             terminal.sendInput("echo tabs-$((3+4))\r");
             check(shows("tabs-7"), "5. tabs: and it takes commands");
+        }
+        {
+            // Files through the same connection (src/mobile/filesession.h): list, fetch, send.
+            const auto folder = work / "home/files";
+            fs::create_directories(folder / "sub");
+            std::string big(300000, '\0');
+            for (std::size_t i = 0; i < big.size(); ++i) {
+                big[i] = char((i * 31 + i / 977) & 0xff);
+            }
+            std::ofstream(folder / "sub/big.bin", std::ios::binary) << big;
+            mobile::FileSession files(s.link.openStream());
+            std::optional<mobile::FileSession::Listing> listing;
+            bool answered = false;
+            files.list(folder.string(), [&](std::optional<mobile::FileSession::Listing> l, const std::string &) {
+                listing = std::move(l);
+                answered = true;
+            });
+            check(s.until([&] {
+                files.poll();
+                return answered;
+            }) && listing && listing->entries.size() == 2,
+                  "5b. files: the folder is listed over ssh");
+            const auto fetched = work / "fetched.bin";
+            std::string fileError = "unset";
+            files.download((folder / "sub/big.bin").string(), ::open(fetched.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600),
+                           {}, [&](const std::string &e) { fileError = e; });
+            check(s.until([&] {
+                files.poll();
+                return fileError != "unset";
+            }, 60s) && fileError.empty(),
+                  "5b. files: a 300 kB file is fetched");
+            std::ifstream in(fetched, std::ios::binary);
+            const std::string got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            check(got == big, "5b. files: exactly as it is there");
+            fileError = "unset";
+            files.upload(::open(fetched.c_str(), O_RDONLY), big.size(), (folder / "back.bin").string(), false, {},
+                         [&](const std::string &e) { fileError = e; });
+            check(s.until([&] {
+                files.poll();
+                return fileError != "unset";
+            }, 60s) && fileError.empty() && fs::file_size(folder / "back.bin") == big.size(),
+                  "5b. files: and sent back");
         }
         s.link.close();
     }

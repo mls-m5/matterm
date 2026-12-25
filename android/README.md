@@ -82,10 +82,20 @@ The phone's interface:
 - **The rows of extra keys** at the bottom: ≡ (the side menu), Esc, Ctrl, Alt, Tab, the arrows, PgUp and
   PgDn; then Cmd (the palette), `| ~ / - _ $ \``, Home and End. Ctrl and Alt hold for the next key
   (shown reversed); a second tap lets go. Ctrl then `c` sends Ctrl+C.
-- **The palette** (Cmd, or Ctrl+Shift+P on the desktop): type a few letters of what to do (every word
-  counts), Enter or a tap: show another terminal, a new one, rename or end this one, paste, larger or
-  smaller text, the side menu, the connection's messages, disconnect; on the list, connect to a
-  computer. The side menu and the palette uncover themselves from the left as they open and close.
+- **The palette** (Cmd, or Ctrl+Shift+P on the desktop): type a few letters of what to do (the
+  desktop palette's search: the letters in order, the best match first, the typed letters bold and
+  underlined), Enter or a tap: show another terminal, the next or previous one, a new one, rename or
+  end this one, paste, select or copy all text, scroll to the oldest or newest line, larger or smaller
+  text, copy the phone's key, the side menu, the connection's messages, update matterm on the
+  computer, disconnect; on the list, connect to a computer. The side menu and the palette uncover
+  themselves from the left as they open and close.
+- **Files** (palette, terminals mode): *Fetch a file from the computer* lists the folder the terminal
+  is in (and the folders under it) in the palette, found by typing; choosing a file asks Android
+  where to save it. *Send a file to the computer* asks Android for the file, then which folder (the
+  terminal's or one under it); a file that is there already is replaced only after a yes. Both go
+  through the daemon (docs/PROTOCOL.md, 1.3.8), on the app's ssh connection; a computer with an older
+  matterm says so, and *Update matterm on the computer* installs this app's matmux and daemon there
+  (they take the running terminals over).
 
 ## Trying it on the desktop
 

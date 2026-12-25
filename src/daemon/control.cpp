@@ -24,6 +24,7 @@ enum Type : std::uint8_t {
     tEndSession = 0x4b,
     tGetSessionDetails = 0x4c,
     tHandOver = 0x4d, // Frozen, like GetStatus and Shutdown.
+    tFileRequest = 0x4e, // 1.3.8, followed by an operation (below).
     tControlWelcome = 0xc0,
     tSessionList = 0xc1,
     tStatus = 0xc2,
@@ -36,8 +37,11 @@ enum Type : std::uint8_t {
     tActivity = 0xc9,
     tSessionEnded = 0xca,
     tSessionDetails = 0xcb,
-    tHandOverReady = 0xcc
+    tHandOverReady = 0xcc,
+    tFileReply = 0xcd // 1.3.8, followed by an operation.
 };
+// The operations of tFileRequest and tFileReply.
+enum FileOp : std::uint8_t { opList = 1, opRead = 2, opWrite = 3 };
 constexpr std::size_t kMaxId = 64;
 constexpr std::size_t kMaxText = 256;
 
@@ -114,6 +118,13 @@ public:
         b_.remove_prefix(n);
         return protocol::validUtf8(s);
     }
+    bool getBytes(std::string &s, std::size_t limit) {
+        std::uint16_t n;
+        if (!get(n) || n > limit || b_.size() < n) return false;
+        s.assign(b_.substr(0, n));
+        b_.remove_prefix(n);
+        return true;
+    }
     bool getBool(bool &v) { std::uint8_t x; if (!get(x) || x > 1) return false; v = x == 1; return true; }
     bool done() const { return b_.empty(); }
 private:
@@ -158,6 +169,68 @@ bool write(std::string &o, const EndSession &m) {
 bool write(std::string &o, const SessionEnded &m) {
     put8(o, tSessionEnded);
     return putString(o, m.id, kMaxId);
+}
+bool validFilePath(const std::string &path) {
+    return !path.empty() && path.front() == '/' && path.find('\0') == std::string::npos;
+}
+void putBytes(std::string &o, std::string_view bytes) {
+    put16(o, std::uint16_t(bytes.size()));
+    o += bytes;
+}
+bool write(std::string &o, const ListFiles &m) {
+    put8(o, tFileRequest);
+    put8(o, opList);
+    return validFilePath(m.folder) && putString(o, m.folder, kMaxFilePath);
+}
+bool write(std::string &o, const ReadFile &m) {
+    put8(o, tFileRequest);
+    put8(o, opRead);
+    if (!validFilePath(m.path) || m.length == 0 || m.length > kMaxFileChunk || !putString(o, m.path, kMaxFilePath))
+        return false;
+    put64(o, m.offset);
+    put32(o, m.length);
+    return true;
+}
+bool write(std::string &o, const WriteFile &m) {
+    put8(o, tFileRequest);
+    put8(o, opWrite);
+    if (!validFilePath(m.path) || m.data.size() > kMaxFileChunk || !putString(o, m.path, kMaxFilePath))
+        return false;
+    put64(o, m.offset);
+    put8(o, std::uint8_t((m.begin ? 1 : 0) | (m.end ? 2 : 0) | (m.overwrite ? 4 : 0)));
+    putBytes(o, m.data);
+    return true;
+}
+bool write(std::string &o, const FileList &m) {
+    put8(o, tFileReply);
+    put8(o, opList);
+    if (!putString(o, m.folder, kMaxFilePath)) return false;
+    put8(o, std::uint8_t((m.more ? 1 : 0) | (m.truncated ? 2 : 0)));
+    if (m.entries.size() > 0xffff) return false;
+    put16(o, std::uint16_t(m.entries.size()));
+    for (const auto &e : m.entries) {
+        if (e.path.empty() || e.path.find('\0') != std::string::npos || !putString(o, e.path, kMaxFilePath))
+            return false;
+        put8(o, e.folder ? 1 : 0);
+        put64(o, e.size);
+    }
+    return o.size() <= kMaxFrame;
+}
+bool write(std::string &o, const FileData &m) {
+    put8(o, tFileReply);
+    put8(o, opRead);
+    if (m.data.size() > kMaxFileChunk) return false;
+    put64(o, m.size);
+    put64(o, m.offset);
+    putBytes(o, m.data);
+    return true;
+}
+bool write(std::string &o, const FileWritten &m) {
+    put8(o, tFileReply);
+    put8(o, opWrite);
+    put64(o, m.size);
+    put8(o, m.done ? 1 : 0);
+    return true;
 }
 bool write(std::string &o, const GetStatus &) { put8(o, tGetStatus); return true; }
 bool write(std::string &o, const GetActivity &) {
@@ -423,6 +496,35 @@ std::optional<ControlRequest> decodeRequest(std::string_view bytes) {
         if (!r.get(m.id, kMaxId) || m.id.empty() || !r.done()) return std::nullopt;
         return m;
     }
+    case tFileRequest: {
+        std::uint8_t op;
+        std::string path;
+        if (!r.get(op) || !r.get(path, kMaxFilePath) || !validFilePath(path)) return std::nullopt;
+        if (op == opList) {
+            if (!r.done()) return std::nullopt;
+            return ListFiles{std::move(path)};
+        }
+        if (op == opRead) {
+            ReadFile m;
+            m.path = std::move(path);
+            if (!r.get(m.offset) || !r.get(m.length) || m.length == 0 || m.length > kMaxFileChunk || !r.done())
+                return std::nullopt;
+            return m;
+        }
+        if (op == opWrite) {
+            WriteFile m;
+            m.path = std::move(path);
+            std::uint8_t flags;
+            if (!r.get(m.offset) || !r.get(flags) || (flags & ~7u) || !r.getBytes(m.data, kMaxFileChunk) || !r.done())
+                return std::nullopt;
+            m.begin = (flags & 1u) != 0;
+            m.end = (flags & 2u) != 0;
+            m.overwrite = (flags & 4u) != 0;
+            if (m.begin && m.offset != 0) return std::nullopt;
+            return m;
+        }
+        return std::nullopt;
+    }
     default:
         return std::nullopt;
     }
@@ -492,7 +594,7 @@ std::optional<ControlReply> decodeReply(std::string_view bytes) {
     case tControlError: {
         ControlError m;
         std::uint16_t code;
-        if (!r.get(code) || code < 1 || code > 5 || !r.get(m.reason, kMaxText) || !r.done()) return std::nullopt;
+        if (!r.get(code) || code < 1 || code > 6 || !r.get(m.reason, kMaxText) || !r.done()) return std::nullopt;
         m.code = static_cast<ControlErrorCode>(code);
         return m;
     }
@@ -552,6 +654,37 @@ std::optional<ControlReply> decodeReply(std::string_view bytes) {
         }
         return r.done() ? std::optional<ControlReply>(std::move(m))
                         : std::nullopt;
+    }
+    case tFileReply: {
+        std::uint8_t op;
+        if (!r.get(op)) return std::nullopt;
+        if (op == opList) {
+            FileList m;
+            std::uint8_t flags;
+            std::uint16_t n;
+            if (!r.get(m.folder, kMaxFilePath) || !r.get(flags) || (flags & ~3u) || !r.get(n)) return std::nullopt;
+            m.more = (flags & 1u) != 0;
+            m.truncated = (flags & 2u) != 0;
+            for (std::uint16_t i = 0; i < n; ++i) {
+                FileEntry e;
+                if (!r.get(e.path, kMaxFilePath) || e.path.empty() || !r.getBool(e.folder) || !r.get(e.size))
+                    return std::nullopt;
+                m.entries.push_back(std::move(e));
+            }
+            return r.done() ? std::optional<ControlReply>(std::move(m)) : std::nullopt;
+        }
+        if (op == opRead) {
+            FileData m;
+            if (!r.get(m.size) || !r.get(m.offset) || !r.getBytes(m.data, kMaxFileChunk) || !r.done())
+                return std::nullopt;
+            return m;
+        }
+        if (op == opWrite) {
+            FileWritten m;
+            if (!r.get(m.size) || !r.getBool(m.done) || !r.done()) return std::nullopt;
+            return m;
+        }
+        return std::nullopt;
     }
     case tSessionInfo:
     case tSessionInfoNamed: {

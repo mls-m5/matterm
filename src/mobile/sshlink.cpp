@@ -710,16 +710,27 @@ private:
             reason = "Cannot look for matmux on the computer: " + out;
             return false;
         }
-        if (!probe->matmux.empty()) {
+        if (!probe->matmux.empty() && !setup_.reinstall) {
             path = probe->matmux;
             return true;
         }
+        // Asked for: this app's programs even where there is a matmux (an older one).
+        if (probe->system.empty()) {
+            std::string system;
+            run(viaSh("uname -sm"), {}, system);
+            while (!system.empty() && (system.back() == '\n' || system.back() == '\r')) {
+                system.pop_back();
+            }
+            probe->system = system.substr(system.rfind('\n') + 1);
+        }
+        const std::string why = probe->matmux.empty() ? "There is no matmux on the computer."
+                                                      : "The computer has " + probe->matmux + ".";
         auto programs = bundleRuns(*probe) && setup_.bundle ? setup_.bundle() : std::vector<SshSetup::Program>{};
         if (programs.empty() && bundleRuns(*probe) && !setup_.release.empty()) {
             // No copy in the app: the computer fetches the release of this app's version.
             const std::string base = setup_.releaseBase.empty() ? std::string(releaseBase) : setup_.releaseBase;
             const auto reply = s_->ask(SshLink::Question::Kind::Install,
-                                       "There is no matmux on the computer. Download matmux and matterm-daemon " +
+                                       why + " Download matmux and matterm-daemon " +
                                            setup_.release + "\r\nfrom matterm's releases there (" + base +
                                            "), checked by SHA256SUMS? y/n: ");
             if (reply != "y" && reply != "yes") {
@@ -743,6 +754,11 @@ private:
             path = probe->matmux;
             return true;
         }
+        if (programs.empty() && !probe->matmux.empty()) {
+            s_->status("This app carries no programs for " + probe->system + "; using " + probe->matmux + ".");
+            path = probe->matmux;
+            return true;
+        }
         if (programs.empty()) {
             reason = "There is no matmux on the computer (" + probe->system +
                      "), and this app has none for it.\r\nInstall matterm there, or choose a plain shell.";
@@ -753,7 +769,7 @@ private:
             bytes += p.data.size();
         }
         const auto reply = s_->ask(SshLink::Question::Kind::Install,
-                                   "There is no matmux on the computer. Install matmux and matterm-daemon\r\n"
+                                   why + " Install this app's matmux and matterm-daemon\r\n"
                                    "(" + std::to_string(bytes / 1000000 + 1) +
                                        " MB) into ~/.local/share/matterm/bin there? y/n: ");
         if (reply != "y" && reply != "yes") {
