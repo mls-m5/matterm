@@ -10,6 +10,7 @@
 // operation ends (on Android they come from the system's file picker).
 
 #include "control.h"
+#include "uniquefd.h"
 #include "unixchannel.h"
 #include "version.h"
 
@@ -56,11 +57,6 @@ public:
         };
         channel_.setEvents(std::move(events));
     }
-    ~FileSession() {
-        for (auto &op : ops_) {
-            op.closeFd();
-        }
-    }
     FileSession(const FileSession &) = delete;
     FileSession &operator=(const FileSession &) = delete;
 
@@ -94,7 +90,7 @@ public:
         Op op;
         op.kind = Op::Kind::Download;
         op.path = std::move(path);
-        op.fd = out;
+        op.fd.reset(out);
         op.progress = std::move(progress);
         op.done = std::move(done);
         add(std::move(op));
@@ -103,7 +99,7 @@ public:
         Op op;
         op.kind = Op::Kind::Upload;
         op.path = std::move(path);
-        op.fd = in;
+        op.fd.reset(in);
         op.total = size;
         op.overwrite = overwrite;
         op.progress = std::move(progress);
@@ -122,7 +118,7 @@ private:
     struct Op {
         enum class Kind { List, Download, Upload } kind = Kind::List;
         std::string path;
-        int fd = -1;
+        posix::UniqueFd fd;
         bool overwrite = false;
         Listed listed;
         Progress progress;
@@ -135,12 +131,6 @@ private:
         bool started = false;      // An answer came (upload: the first piece was taken).
         bool sentFirst = false;    // Upload: the first piece is on its way.
         bool sourceDone = false;   // Upload: the end was read and sent.
-        void closeFd() {
-            if (fd >= 0) {
-                ::close(fd);
-                fd = -1;
-            }
-        }
     };
 
     void add(Op op) {
@@ -192,21 +182,12 @@ private:
         // Upload.
         while (op.waiting < (op.started ? kWindow : 1) && !op.sourceDone) {
             std::string piece(mtd::kMaxFileChunk, '\0');
-            std::size_t have = 0;
-            while (have < piece.size()) {
-                const auto n = ::read(op.fd, piece.data() + have, piece.size() - have);
-                if (n < 0 && errno == EINTR) {
-                    continue;
-                }
-                if (n < 0) {
-                    return finish("cannot read the file on this phone");
-                }
-                if (n == 0) {
-                    op.sourceDone = true;
-                    break;
-                }
-                have += std::size_t(n);
+            const long got = posix::readFull(op.fd.get(), piece.data(), piece.size());
+            if (got < 0) {
+                return finish("cannot read the file on this phone");
             }
+            const auto have = std::size_t(got);
+            op.sourceDone = have < piece.size();
             piece.resize(have);
             mtd::WriteFile w;
             w.path = op.path;
@@ -277,16 +258,8 @@ private:
             }
             op.started = true;
             op.total = data->size;
-            std::size_t at = 0;
-            while (at < data->data.size()) {
-                const auto n = ::write(op.fd, data->data.data() + at, data->data.size() - at);
-                if (n < 0 && errno == EINTR) {
-                    continue;
-                }
-                if (n <= 0) {
-                    return finish("cannot write the file on this phone");
-                }
-                at += std::size_t(n);
+            if (!posix::writeAll(op.fd.get(), data->data)) {
+                return finish("cannot write the file on this phone");
             }
             op.written += data->data.size();
             if (op.progress) {
@@ -331,7 +304,7 @@ private:
         }
         Op op = std::move(ops_.front());
         ops_.pop_front();
-        op.closeFd();
+        op.fd.reset();
         // Answers to what it had already asked would be taken for the next one's: the rest
         // cannot go on this connection.
         const bool broken = !error.empty() && op.waiting > 0;
@@ -357,7 +330,7 @@ private:
     }
 
     void fail(Op &op, const std::string &error) {
-        op.closeFd();
+        op.fd.reset();
         if (op.kind == Op::Kind::List) {
             if (op.listed) {
                 op.listed(std::nullopt, error);

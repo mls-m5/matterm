@@ -51,7 +51,7 @@ namespace {
 constexpr int kDocumentSend = 1, kDocumentSave = 2;
 struct Document {
     int purpose = 0;
-    int fd = -1;
+    posix::UniqueFd fd;
     std::string name;
     long long size = -1;
 };
@@ -1400,27 +1400,32 @@ private:
     // The file to send is chosen (fd and name): where on the computer?
     void outgoing(int fd, const std::string &name, std::uint64_t size) {
         dropOutgoing();
-        outgoingFd_ = fd;
+        outgoingFd_.reset(fd);
         outgoingName_ = name.empty() ? "file" : name;
         outgoingSize_ = size;
         filesAt({}, true);
     }
     void dropOutgoing() {
-        if (outgoingFd_ >= 0) {
-            ::close(outgoingFd_);
-            outgoingFd_ = -1;
+        outgoingFd_.reset();
+    }
+
+    // `name` in `folder`, as a path relative to the folder listed last (`folder` is that one or
+    // one under it).
+    std::string relativeToListed(const std::string &folder, const std::string &name) const {
+        if (folder.size() <= listedFolder_.size()) {
+            return name;
         }
+        const std::size_t skip = listedFolder_.size() + (listedFolder_ == "/" ? 0 : 1);
+        return folder.substr(skip) + "/" + name;
     }
 
     // Sends the chosen file into `folder`; one that is there already only after a yes.
     void sendInto(const std::string &folder, bool replace) {
-        if (outgoingFd_ < 0) {
+        if (!outgoingFd_) {
             note("No file chosen to send");
             return;
         }
-        const std::string relative = folder == listedFolder_ ? outgoingName_
-                                     : folder.size() > listedFolder_.size() ? folder.substr(listedFolder_.size() + (listedFolder_ == "/" ? 0 : 1)) + "/" + outgoingName_
-                                                                            : outgoingName_;
+        const std::string relative = relativeToListed(folder, outgoingName_);
         if (!replace && std::find(listedPaths_.begin(), listedPaths_.end(), relative) != listedPaths_.end()) {
             replaceFolder_ = folder;
             palette_.ask({"Replace it", "send-replace", outgoingName_ + " is there already. Type yes to replace it:"});
@@ -1434,10 +1439,8 @@ private:
             return;
         }
         const std::string name = outgoingName_, target = joinPath(folder, name);
-        const int fd = outgoingFd_;
-        outgoingFd_ = -1; // The session's now.
         session->upload(
-            fd, outgoingSize_, target, replace,
+            outgoingFd_.release(), outgoingSize_, target, replace,
             [this, name](std::uint64_t done, std::uint64_t total) { progressNote("Sending " + name, done, total); },
             [this, name, target](const std::string &error) {
                 note(error.empty()      ? "Sent " + name + " to " + target
@@ -1571,7 +1574,7 @@ private:
     // What the picker answered (Android), on the GUI thread.
     void takeDocuments() {
         for (auto &d : documents().take()) {
-            if (d.fd < 0) {
+            if (!d.fd) {
                 if (!d.name.empty()) {
                     note("The file picker failed: " + d.name);
                 }
@@ -1579,19 +1582,17 @@ private:
                 continue;
             }
             if (d.purpose == kDocumentSave && !pendingFetch_.empty()) {
-                fetchInto(pendingFetch_, d.fd, d.name);
+                fetchInto(pendingFetch_, d.fd.release(), d.name);
                 pendingFetch_.clear();
             }
             else if (d.purpose == kDocumentSend) {
                 struct stat st {};
                 const std::uint64_t size = d.size >= 0 ? std::uint64_t(d.size)
-                                           : ::fstat(d.fd, &st) == 0 ? std::uint64_t(st.st_size)
-                                                                      : 0;
-                outgoing(d.fd, d.name, size);
+                                           : ::fstat(d.fd.get(), &st) == 0 ? std::uint64_t(st.st_size)
+                                                                            : 0;
+                outgoing(d.fd.release(), d.name, size);
             }
-            else {
-                ::close(d.fd);
-            }
+            // Else unasked for: closed with d.
         }
     }
 
@@ -1690,7 +1691,7 @@ private:
     std::unique_ptr<mobile::FileSession> files_;
     std::string listedFolder_;
     std::vector<std::string> listedPaths_;
-    int outgoingFd_ = -1;
+    posix::UniqueFd outgoingFd_;
     std::string outgoingName_;
     std::uint64_t outgoingSize_ = 0;
     std::string replaceFolder_;
@@ -1830,7 +1831,7 @@ extern "C" JNIEXPORT void JNICALL Java_se_laserskold_matterm_MattermActivity_nat
     JNIEnv *env, jclass, jint purpose, jint fd, jstring name, jlong size) {
     Document d;
     d.purpose = int(purpose);
-    d.fd = int(fd);
+    d.fd.reset(int(fd));
     d.size = (long long)size;
     if (name) {
         if (const char *text = env->GetStringUTFChars(name, nullptr)) {

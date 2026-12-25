@@ -1,4 +1,5 @@
 #include "tty/posix/terminal.h"
+#include "platform/posix/uniquefd.h"
 
 #include <cerrno>
 #include <cstdlib>
@@ -46,23 +47,7 @@ Caps detectCaps() {
 }
 
 bool writeAll(int fd, std::string_view bytes) {
-    std::size_t done = 0;
-    while (done < bytes.size()) {
-        const auto n = ::write(fd, bytes.data() + done, bytes.size() - done);
-        if (n < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            if (errno == EAGAIN) {
-                pollfd out{fd, POLLOUT, 0};
-                poll(&out, 1, 100);
-                continue;
-            }
-            return false;
-        }
-        done += std::size_t(n);
-    }
-    return true;
+    return posix::writeAll(fd, bytes);
 }
 
 bool RawMode::enter() {

@@ -1,4 +1,5 @@
 #include "ptyprocess.h"
+#include "uniquefd.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -28,18 +29,7 @@ extern char **environ;
 #endif
 
 namespace {
-struct Fd {
-    int value = -1;
-    ~Fd() {
-        close();
-    }
-    void close() noexcept {
-        if (value >= 0) {
-            ::close(value);
-            value = -1;
-        }
-    }
-};
+using Fd = posix::UniqueFd;
 
 [[noreturn]] void fail(const char *operation) {
     throw std::system_error(errno, std::generic_category(), operation);
@@ -128,8 +118,8 @@ struct PtyProcess::Impl {
         if (status || child <= 0) {
             return status;
         }
-        if (pidfd.value >= 0) {
-            pollfd p{pidfd.value, POLLIN, 0};
+        if (pidfd.get() >= 0) {
+            pollfd p{pidfd.get(), POLLIN, 0};
             if (::poll(&p, 1, 0) > 0) {
                 status = ExitStatus{};
             }
@@ -140,15 +130,15 @@ struct PtyProcess::Impl {
         return status;
     }
     void signalLeader(int signal) noexcept {
-        if (adopted && pidfd.value >= 0) {
-            ::syscall(SYS_pidfd_send_signal, pidfd.value, signal, nullptr, 0u);
+        if (adopted && pidfd.get() >= 0) {
+            ::syscall(SYS_pidfd_send_signal, pidfd.get(), signal, nullptr, 0u);
         }
         else {
             ::kill(child, signal);
         }
     }
     void terminateAdopted() noexcept {
-        master.close();
+        master.reset();
         if (child <= 0 || adoptedEnd()) {
             return;
         }
@@ -189,7 +179,7 @@ struct PtyProcess::Impl {
             terminateAdopted();
             return;
         }
-        master.close();
+        master.reset();
         if (child <= 0 || reap()) {
             return;
         }
@@ -262,19 +252,21 @@ struct PtyProcess::Impl {
         if (::pipe2(descriptors, O_CLOEXEC) < 0) {
             fail("pipe2");
         }
-        Fd errorRead{descriptors[0]}, errorWrite{descriptors[1]};
+        Fd errorRead(descriptors[0]), errorWrite(descriptors[1]);
         winsize size{};
         size.ws_col = static_cast<unsigned short>(columns);
         size.ws_row = static_cast<unsigned short>(rows);
         const long maxOpen = ::sysconf(_SC_OPEN_MAX);
         if (maxOpen < 0)
             fail("sysconf open maximum");
-        child = ::forkpty(&master.value, nullptr, nullptr, &size);
+        int masterFd = -1;
+        child = ::forkpty(&masterFd, nullptr, nullptr, &size);
+        master.reset(masterFd);
         if (child < 0) {
             fail("forkpty");
         }
         if (child == 0) {
-            ::close(errorRead.value);
+            ::close(errorRead.get());
             // In particular, never leak listener/client sockets or credentials
             // into the shell. Preserve only stdio and the CLOEXEC error pipe.
             bool rangesClosed = false;
@@ -282,22 +274,22 @@ struct PtyProcess::Impl {
             // (Android's seccomp filter for apps may kill a process for a system call it does
             // not know; the loop below does the same.)
             const auto lower =
-                errorWrite.value <= 3
+                errorWrite.get() <= 3
                     ? 0
                     : ::syscall(SYS_close_range,
                                 3u,
-                                static_cast<unsigned>(errorWrite.value - 1),
+                                static_cast<unsigned>(errorWrite.get() - 1),
                                 0u);
             const auto upper =
                 ::syscall(SYS_close_range,
-                          static_cast<unsigned>(errorWrite.value + 1),
+                          static_cast<unsigned>(errorWrite.get() + 1),
                           UINT_MAX,
                           0u);
             rangesClosed = lower == 0 && upper == 0;
 #endif
             if (!rangesClosed) {
                 for (long fd = 3; fd < maxOpen; ++fd) {
-                    if (fd != errorWrite.value)
+                    if (fd != errorWrite.get())
                         ::close(static_cast<int>(fd));
                 }
             }
@@ -312,7 +304,7 @@ struct PtyProcess::Impl {
             std::size_t sent = 0;
             while (sent < sizeof(error)) {
                 const auto count = ::write(
-                    errorWrite.value, data + sent, sizeof(error) - sent);
+                    errorWrite.get(), data + sent, sizeof(error) - sent);
                 if (count > 0) {
                     sent += std::size_t(count);
                 }
@@ -325,12 +317,12 @@ struct PtyProcess::Impl {
             }
             ::_exit(127);
         }
-        errorWrite.close();
+        errorWrite.reset();
         int childError = 0;
         std::size_t received = 0;
         while (received < sizeof(childError)) {
             const auto count =
-                ::read(errorRead.value,
+                ::read(errorRead.get(),
                        reinterpret_cast<char *>(&childError) + received,
                        sizeof(childError) - received);
             if (count == 0) {
@@ -350,10 +342,10 @@ struct PtyProcess::Impl {
                                     std::generic_category(),
                                     "execve");
         }
-        const int flags = ::fcntl(master.value, F_GETFL);
+        const int flags = ::fcntl(master.get(), F_GETFL);
         if (flags < 0 ||
-            ::fcntl(master.value, F_SETFL, flags | O_NONBLOCK) < 0 ||
-            ::fcntl(master.value, F_SETFD, FD_CLOEXEC) < 0) {
+            ::fcntl(master.get(), F_SETFL, flags | O_NONBLOCK) < 0 ||
+            ::fcntl(master.get(), F_SETFD, FD_CLOEXEC) < 0) {
             fail("PTY fcntl");
         }
     }
@@ -383,8 +375,8 @@ PtyProcess::PtyProcess()
 PtyProcess::~PtyProcess() = default;
 std::unique_ptr<PtyProcess> PtyProcess::adopt(int master, int pid, int pidfd) {
     std::unique_ptr<PtyProcess> result(new PtyProcess());
-    result->impl_->master.value = master;
-    result->impl_->pidfd.value = pidfd;
+    result->impl_->master.reset(master);
+    result->impl_->pidfd.reset(pidfd);
     result->impl_->child = pid;
     result->impl_->adopted = true;
     if (master >= 0) {
@@ -404,8 +396,8 @@ int PtyProcess::openPidfd() const noexcept {
         return -1;
     }
     if (impl_->adopted) {
-        return impl_->pidfd.value >= 0
-                   ? ::fcntl(impl_->pidfd.value, F_DUPFD_CLOEXEC, 0)
+        return impl_->pidfd.get() >= 0
+                   ? ::fcntl(impl_->pidfd.get(), F_DUPFD_CLOEXEC, 0)
                    : -1;
     }
     const long fd = ::syscall(SYS_pidfd_open, impl_->child, 0u);
@@ -415,8 +407,8 @@ int PtyProcess::openPidfd() const noexcept {
     return fd >= 0 ? int(fd) : -1;
 }
 void PtyProcess::release() noexcept {
-    impl_->master.close();
-    impl_->pidfd.close();
+    impl_->master.reset();
+    impl_->pidfd.reset();
     impl_->child = -1; // Nothing to signal or reap any more.
     impl_->status = ExitStatus{};
 }
@@ -429,7 +421,7 @@ PtyProcess::ReadResult PtyProcess::read(char *buffer, std::size_t capacity) {
     }
     ssize_t count;
     do {
-        count = ::read(impl_->master.value, buffer, capacity);
+        count = ::read(impl_->master.get(), buffer, capacity);
     } while (count < 0 && errno == EINTR);
     if (count > 0) {
         return {ReadState::Data, std::size_t(count)};
@@ -438,7 +430,7 @@ PtyProcess::ReadResult PtyProcess::read(char *buffer, std::size_t capacity) {
         return {ReadState::WouldBlock, 0};
     }
     if (count == 0 || (count < 0 && errno == EIO)) {
-        impl_->master.close();
+        impl_->master.reset();
         return {ReadState::Closed, 0};
     }
     fail("PTY read");
@@ -450,7 +442,7 @@ std::size_t PtyProcess::write(std::string_view bytes) {
     }
     ssize_t count;
     do {
-        count = ::write(impl_->master.value, bytes.data(), bytes.size());
+        count = ::write(impl_->master.get(), bytes.data(), bytes.size());
     } while (count < 0 && errno == EINTR);
     if (count >= 0) {
         return std::size_t(count);
@@ -483,7 +475,7 @@ void PtyProcess::resize(int columns,
     size.ws_row = static_cast<unsigned short>(rows);
     size.ws_xpixel = static_cast<unsigned short>(pixelWidth);
     size.ws_ypixel = static_cast<unsigned short>(pixelHeight);
-    if (::ioctl(impl_->master.value, TIOCSWINSZ, &size) < 0 && errno != EIO &&
+    if (::ioctl(impl_->master.get(), TIOCSWINSZ, &size) < 0 && errno != EIO &&
         errno != ENXIO) {
         fail("TIOCSWINSZ");
     }
@@ -514,16 +506,16 @@ void PtyProcess::terminate() noexcept {
     impl_->terminate();
 }
 int PtyProcess::nativeHandle() const noexcept {
-    return impl_->master.value;
+    return impl_->master.get();
 }
 int PtyProcess::childPid() const noexcept {
     return impl_->child > 0 && !impl_->status ? int(impl_->child) : 0;
 }
 int PtyProcess::foregroundProcessGroup() const noexcept {
-    if (impl_->master.value < 0) return 0;
-    const pid_t group = ::tcgetpgrp(impl_->master.value);
+    if (impl_->master.get() < 0) return 0;
+    const pid_t group = ::tcgetpgrp(impl_->master.get());
     return group > 0 ? int(group) : 0;
 }
 bool PtyProcess::closed() const noexcept {
-    return impl_->master.value < 0;
+    return impl_->master.get() < 0;
 }

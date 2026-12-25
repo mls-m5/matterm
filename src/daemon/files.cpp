@@ -2,6 +2,7 @@
 
 #include "framing.h"
 #include "message.h"
+#include "uniquefd.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -40,24 +41,7 @@ ControlError notAFile(const std::string &path) {
     return {ControlErrorCode::FileFailed, std::string(protocol::utf8Prefix(path, kMaxReason - 20)) + " is not a file"};
 }
 
-class Fd {
-public:
-    explicit Fd(int fd)
-        : fd_(fd) {}
-    ~Fd() {
-        if (fd_ >= 0) {
-            ::close(fd_);
-        }
-    }
-    Fd(const Fd &) = delete;
-    Fd &operator=(const Fd &) = delete;
-    int get() const {
-        return fd_;
-    }
-
-private:
-    int fd_;
-};
+using Fd = posix::UniqueFd;
 
 } // namespace
 

@@ -1,4 +1,5 @@
 #include "sessionfiles.h"
+#include "uniquefd.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -11,13 +12,6 @@
 
 namespace frontend {
 namespace {
-
-struct Fd {
-    int value = -1;
-    ~Fd() {
-        if (value >= 0) ::close(value);
-    }
-};
 
 void fail(std::string *error, const std::string &what) {
     if (error) *error = what + ": " + std::strerror(errno);
@@ -76,22 +70,15 @@ bool SessionFiles::ensureDirectory(std::string *error) const {
 
 std::optional<SessionSnapshot> SessionFiles::load(const std::string &name) const {
     if (!SessionSnapshot::validName(name)) return std::nullopt;
-    Fd fd;
-    fd.value = ::open(pathOf(name).c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
-    if (fd.value < 0) return std::nullopt;
+    const posix::UniqueFd fd(::open(pathOf(name).c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+    if (!fd) return std::nullopt;
     struct stat st {};
-    if (::fstat(fd.value, &st) != 0 || !ownedByUs(st, false) || st.st_size < 0 ||
+    if (::fstat(fd.get(), &st) != 0 || !ownedByUs(st, false) || st.st_size < 0 ||
         std::size_t(st.st_size) > SessionSnapshot::kMaxFile) {
         return std::nullopt;
     }
     std::string text(std::size_t(st.st_size), '\0');
-    std::size_t got = 0;
-    while (got < text.size()) {
-        const auto n = ::read(fd.value, text.data() + got, text.size() - got);
-        if (n <= 0) break;
-        got += std::size_t(n);
-    }
-    if (got != text.size()) return std::nullopt;
+    if (posix::readFull(fd.get(), text.data(), text.size()) != long(text.size())) return std::nullopt;
     auto snapshot = SessionSnapshot::parse(text);
     // The name inside must be the name of the file: a copied file cannot pose as another session.
     if (!snapshot || snapshot->name != name) return std::nullopt;
@@ -147,31 +134,23 @@ bool SessionFiles::save(const SessionSnapshot &snapshot, std::string *error) con
     const std::string target = pathOf(snapshot.name);
     const std::string temp = directory_ + "/.tmp-" + std::to_string(::getpid()) + "-" + snapshot.name;
     ::unlink(temp.c_str()); // A leftover of ours from a crash; O_EXCL below refuses anything else.
-    Fd fd;
-    fd.value = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (fd.value < 0) {
+    const posix::UniqueFd fd(::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+    if (!fd) {
         fail(error, "create " + temp);
         return false;
     }
-    std::size_t done = 0;
-    while (done < text.size()) {
-        const auto n = ::write(fd.value, text.data() + done, text.size() - done);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) {
-            fail(error, "write");
-            ::unlink(temp.c_str());
-            return false;
-        }
-        done += std::size_t(n);
+    if (!posix::writeAll(fd.get(), text)) {
+        fail(error, "write");
+        ::unlink(temp.c_str());
+        return false;
     }
-    if (::fsync(fd.value) != 0 || ::rename(temp.c_str(), target.c_str()) != 0) {
+    if (::fsync(fd.get()) != 0 || ::rename(temp.c_str(), target.c_str()) != 0) {
         fail(error, "replace " + target);
         ::unlink(temp.c_str());
         return false;
     }
-    Fd dir;
-    dir.value = ::open(directory_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dir.value >= 0) ::fsync(dir.value); // Best effort: the rename itself is done.
+    const posix::UniqueFd dir(::open(directory_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (dir) ::fsync(dir.get()); // Best effort: the rename itself is done.
     return true;
 }
 
