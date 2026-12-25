@@ -93,6 +93,9 @@ The phone's interface:
   where to save it. *Send a file to the computer* asks Android for the file, then which folder (the
   terminal's or one under it); a file that is there already is replaced only after a yes. Both go
   through the daemon (docs/PROTOCOL.md, 1.3.8), on the app's ssh connection.
+- **Away for a while**: Android may end the app while it is in the background (it wants the memory).
+  The app remembers the computer and the terminal it showed, and connects to them again when it starts;
+  after Disconnect it starts on the list.
 - **Updating matterm on the computer**: when connecting, a matterm older than the app's is replaced by
   the app's matmux and daemon (the new daemon takes the running terminals over, nothing ends). The copy
   an app installed (~/.local/share/matterm/bin) is updated without a question; a matterm the owner put

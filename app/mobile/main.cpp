@@ -152,8 +152,28 @@ public:
         }
         std::string error;
         publicKey_ = mobile::ensureIdentity(path("id_ed25519"), "matterm-phone", error);
+        // Android may end the app while it is away (it needs the memory): it was connected then,
+        // so it connects again, to the same terminal, instead of starting on the list.
+        const auto was = resume ? readFile(path("resume")) : std::nullopt;
         showMenu(publicKey_.empty() ? "No key for this phone: " + error : "");
+        if (was) {
+            std::istringstream lines(*was);
+            std::string magic, name, id;
+            std::getline(lines, magic);
+            std::getline(lines, name);
+            std::getline(lines, id);
+            for (std::size_t i = 0; magic == "matterm-resume-1" && i < computers_.size(); ++i) {
+                if (computers_[i].name == name) {
+                    preferredId_ = id;
+                    handle(mobile::Launcher::Request{mobile::Launcher::Request::Kind::Connect, i});
+                    break;
+                }
+            }
+        }
     }
+
+    // Started from the list again (not after Android ended the app): see start().
+    bool resume = true;
 
     TerminalLink *link() override {
         switch (state_) {
@@ -209,6 +229,9 @@ public:
                 terminal_->tick();
                 if (!terminal_->id().empty()) {
                     currentId_ = terminal_->id();
+                }
+                if (currentId_ != rememberedId_) {
+                    remember();
                 }
             }
             if (files_) {
@@ -448,7 +471,7 @@ public:
         for (int i = 0; i < 4; ++i) {
             frame();
         }
-        if (screenText().rfind("matterm", 0) != 0) {
+        if (!resume && screenText().rfind("matterm", 0) != 0) {
             throw std::runtime_error("mobile smoke: no list of computers:\n" + screenText());
         }
         for (const auto &step : steps) {
@@ -540,7 +563,17 @@ private:
     }
 
     // Back to the list: whatever ran left its modes (alternate screen, mouse), so reset first.
+    // What start() connects to again: the computer and the terminal shown.
+    void remember() {
+        rememberedId_ = currentId_;
+        if (computer_ < computers_.size()) {
+            writeFile(path("resume"), "matterm-resume-1\n" + computers_[computer_].name + "\n" + currentId_ + "\n");
+        }
+    }
+
     void showMenu(const std::string &notice) {
+        std::error_code ignored;
+        std::filesystem::remove(path("resume"), ignored); // On the list: nothing to come back to.
         dropTerminal();
         files_.reset();
         calls_.clear();
@@ -600,6 +633,7 @@ private:
         }
         else if (request.index < computers_.size()) {
             computer_ = request.index;
+            remember();
             attempts_ = 0;
             modeOverride_.reset();
             messages_.clear();
@@ -828,6 +862,14 @@ private:
         if (!show || terminal_) {
             return;
         }
+        for (const auto &e : entries) {
+            if (!preferredId_.empty() && e.id == preferredId_) {
+                preferredId_.clear();
+                openTerminal(e.id, 0, e.outputEnd);
+                return;
+            }
+        }
+        preferredId_.clear();
         for (const auto &e : entries) {
             if (e.id != skip) {
                 openTerminal(e.id, 0, e.outputEnd);
@@ -1603,6 +1645,8 @@ private:
     std::string replaceFolder_;
     std::string pendingFetch_; // Waits for the picker to say where.
     bool smoking_ = false;
+    std::string rememberedId_; // The terminal written into the resume file.
+    std::string preferredId_; // The terminal to show first (the one shown when the app was ended).
     Uint64 progressAt_ = 0;
     // The side menu, drawn as a terminal of its own over the left of the screen.
     mobile::SideMenu sideMenu_;
@@ -1627,6 +1671,7 @@ int main(int argc, char **argv) {
 #endif
     std::string data, bundle;
     std::vector<MobileHost::Step> steps;
+    bool resumeInSmoke = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--help" || arg == "-h") {
@@ -1652,6 +1697,9 @@ int main(int argc, char **argv) {
         }
         else if (arg == "--smoke-test") {
             config.hidden = true;
+        }
+        else if (arg == "--resume") {
+            resumeInSmoke = true; // Tests: connect again as after Android ended the app.
         }
         else if (arg == "--wait" && i + 1 < argc) {
             steps.push_back({MobileHost::Step::Kind::Wait, argv[++i]}); // Milliseconds.
@@ -1713,6 +1761,7 @@ int main(int argc, char **argv) {
         config.font = applicationFontPath(nullptr);
         MobileHost host(data, bundle);
         host.steps = std::move(steps);
+        host.resume = !config.hidden || resumeInSmoke; // A smoke test starts on the list, unless asked.
         return runTerminalWindow(config, host);
     }
     catch (const std::exception &error) {
