@@ -17,7 +17,7 @@ TEST_CASE("Records fingers, scrolls and changed frames as JSON; nothing while of
     const auto json = r.json();
     EXPECT(json.find("\"cellHeight\":40") != std::string::npos);
     EXPECT(json.find("\"pixelsPerWindowUnit\":2.5") != std::string::npos);
-    EXPECT(json.find("[\"F\",1.25,\"m\",101.5,0,0]") != std::string::npos);
+    EXPECT(json.find("[\"F\",1.25,\"m\",101.5,0,0,0.000000,0]") != std::string::npos);
     EXPECT(json.find("[\"S\",1.26,\"drag\",0.0375]") != std::string::npos);
     EXPECT(json.find("[\"V\",1.27,3.0375,3.01,-12.5,7]") != std::string::npos);
     r.stop();

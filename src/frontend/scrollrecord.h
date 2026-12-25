@@ -6,8 +6,10 @@
 // newest kMaxRows rows are kept. Pure, unit-tested.
 //
 // Rows (arrays, the first item says which):
-//   ["F", t, kind, y, device, finger]       a finger event: its own time (s), d/m/u, y (window
-//                                           units), SDL's touch device and finger ids
+//   ["F", t, kind, y, device, finger, raw, h]  a finger event: its own time (s), d/m/u, y (window
+//                                           units), SDL's touch device and finger ids, SDL's y
+//                                           (0..1) and the window height it was multiplied by
+//   ["W", t, w, h]                          the window's size changed
 //   ["S", t, source, rows]                  scrolled: "drag" or "fling", by rows (+: towards older)
 //   ["V", t, target, shown, px, first]      a frame: the viewport's target and shown offsets (rows
 //                                           from the bottom), the pixel offset drawn, the first row
@@ -41,10 +43,19 @@ public:
         return rows_.size();
     }
 
-    void finger(double t, char kind, double y, long long device = 0, long long finger = 0) {
+    void finger(double t, char kind, double y, long long device = 0, long long finger = 0, double raw = 0,
+                int height = 0) {
         if (on_) {
+            char text[400];
+            std::snprintf(text, sizeof text, "%.6f", raw);
             add("[\"F\"," + number(t) + ",\"" + std::string(1, kind) + "\"," + number(y) + "," +
-                std::to_string(device) + "," + std::to_string(finger) + "]");
+                std::to_string(device) + "," + std::to_string(finger) + "," + text + "," + std::to_string(height) +
+                "]");
+        }
+    }
+    void window(double t, int w, int h) {
+        if (on_) {
+            add("[\"W\"," + number(t) + "," + std::to_string(w) + "," + std::to_string(h) + "]");
         }
     }
     void scrolled(double t, const char *source, double rows) {

@@ -758,7 +758,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         // would make a slow drag look like a fast throw.
         touchAt = event.tfinger.timestamp ? double(event.tfinger.timestamp) / 1000 : seconds();
         scrollRecord.finger(touchAt, event.type == SDL_FINGERDOWN ? 'd' : event.type == SDL_FINGERMOTION ? 'm' : 'u', y,
-                            event.tfinger.touchId, id);
+                            event.tfinger.touchId, id, event.tfinger.y, height);
         // Fingers of one touch device at a time, and none that SDL made up from a mouse.
         if (event.tfinger.touchId == SDL_MOUSE_TOUCHID) {
             return true;
@@ -1104,6 +1104,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
                 // edge makes the window jump back and forth (GNOME Shell), so
                 // wait until the size has been quiet for a moment.
                 snapDue = SDL_GetTicks64() + 150;
+                scrollRecord.window(seconds(), event.window.data1, event.window.data2);
             }
             else if (event.type == SDL_WINDOWEVENT &&
                      (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
