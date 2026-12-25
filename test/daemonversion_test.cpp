@@ -9,11 +9,11 @@ using namespace frontend;
 namespace {
 // Runs `matterm-daemon --ensure --print-socket` with a private socket folder;
 // returns what it printed.
-std::string ensureOutput(const std::string &runtime) {
+std::string ensureOutput(const std::string &runtime, const std::string &more = {}) {
     ::setenv("XDG_RUNTIME_DIR", runtime.c_str(), 1);
     // NOLINTNEXTLINE(cert-env33-c): runs our own daemon binary
     FILE *pipe = ::popen(
-        (std::string(MATTERM_DAEMON_BIN) + " --ensure --print-socket 2>&1")
+        (std::string(MATTERM_DAEMON_BIN) + " --ensure --print-socket" + more + " 2>&1")
             .c_str(),
         "r");
     std::string text;
@@ -236,6 +236,57 @@ TEST_CASE("--ensure starts a new daemon on the versioned socket next to an "
         EXPECT(stopNew.has_value() &&
                std::get<mtd::ShutdownReply>(*stopNew).done);
         r.stop();
+    }
+    std::filesystem::remove_all(runtime);
+}
+
+TEST_CASE("--ensure --take-over gathers the old daemons' terminals into one and stops an empty one") {
+    std::string t = (std::filesystem::temp_directory_path() / "mtvXXXXXX").string();
+    const std::string runtime = ::mkdtemp(t.data());
+    const std::string folder = runtime + "/matterm";
+    std::filesystem::create_directories(folder);
+    ::chmod(folder.c_str(), 0700);
+    {
+        const auto old = [&](std::uint16_t additive) {
+            const std::string path = folder + "/" + mtd::versionedSocketName(1, 3, additive);
+            auto r = std::make_unique<Running>(60, std::nullopt, folder, [&](mtd::DaemonConfig &c) {
+                c.socketPath = path;
+                c.version.additive = additive;
+            });
+            r->ownsDir = false;
+            r->path = path;
+            return r;
+        };
+        auto r5 = old(5), r6 = old(6), r7 = old(7);
+        EXPECT(r5->started && r6->started && r7->started);
+        auto c6 = controlClient(r6->path), c7 = controlClient(r7->path);
+        const auto id6 = c6 ? createSession(*c6, "/") : std::nullopt;
+        const auto id7 = c7 ? createSession(*c7, "/") : std::nullopt;
+        EXPECT(id6 && id7);
+        const auto printed = ensureOutput(runtime, " --take-over");
+        const auto own = mtd::ownVersion();
+        const std::string mine = folder + "/" + mtd::versionedSocketName(own.format, own.breaking, own.additive);
+        EXPECT(printed.find(mine) != std::string::npos);
+        EXPECT(printed.find("stopped 1 old daemon") != std::string::npos);
+        EXPECT(printed.find("and 1 more daemons") != std::string::npos);
+        auto ctl = controlClient(mine);
+        EXPECT(ctl && ctl->sendControl(mtd::ListSessions{}));
+        const auto list = ctl ? ctl->controlReply() : std::nullopt;
+        EXPECT(list && std::holds_alternative<mtd::SessionList>(*list));
+        std::size_t found = 0;
+        for (const auto &s : list ? std::get<mtd::SessionList>(*list).sessions : std::vector<mtd::SessionEntry>{})
+            found += (id6 && s.id == *id6) || (id7 && s.id == *id7);
+        EXPECT_EQ(found, std::size_t(2));
+        for (auto *r : {r5.get(), r6.get(), r7.get()}) {
+            for (int i = 0; i < 500 && r->d->reason() == mtd::ExitReason::None; ++i)
+                std::this_thread::sleep_for(10ms);
+        }
+        EXPECT(r5->d->reason() == mtd::ExitReason::Shutdown);
+        EXPECT(r6->d->reason() == mtd::ExitReason::HandedOver);
+        EXPECT(r7->d->reason() == mtd::ExitReason::HandedOver);
+        std::string error;
+        const auto stop = askDaemon(mine, mtd::Shutdown{2}, error);
+        EXPECT(stop && std::get<mtd::ShutdownReply>(*stop).done);
     }
     std::filesystem::remove_all(runtime);
 }

@@ -170,7 +170,20 @@ matterm or matmux" and no second daemon. Builds of the same version are not
 upgraded by themselves (which is newer cannot be told from the hash):
 `matmux --daemon-upgrade`.
 
+Added 2026-12-25 (owner: "make it upgrade by itself"): `--ensure --take-over`
+gathers every daemon there into one (src/daemon/tidy.h, planTidy). Older
+daemons that can hand over all give their terminals to the new daemon
+(DaemonConfig::alsoTakeOverFrom, each on its own: one that fails keeps serving);
+a daemon of this very version is taken over too when old ones are to be gathered
+into it; older daemons without terminals are stopped. Left alone: a newer
+daemon (and then the old ones too), and an old daemon that cannot hand over but
+has terminals (said on stderr, with the `matmux --daemon-stop` line). The phone
+app shows these lines. Tests: test/daemontidy_test.cpp (the plan),
+daemonhandover_test.cpp (two daemons into one), daemonversion_test.cpp (the
+binary with three old daemons).
+
 Open:
-- Daemons before 1.3.6 cannot hand over: they have to be stopped once more.
+- Daemons before 1.3.6 cannot hand over: with terminals they have to be stopped
+  once more (an empty one is stopped by itself).
 - The window could get an "Upgrade daemon" palette entry (the same as
   `matmux --daemon-upgrade`).

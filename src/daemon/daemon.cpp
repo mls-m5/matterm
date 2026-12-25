@@ -77,6 +77,7 @@ struct Daemon::Impl : std::enable_shared_from_this<Impl> {
     };
     std::vector<Alias> aliases;
     std::size_t adopted = 0; // Terminals taken over at the start.
+    std::vector<std::string> takeOverProblems; // From config.alsoTakeOverFrom.
     std::optional<net::steady_timer> pump;
     PreviewCache previews;
     std::optional<net::steady_timer> previewTimer;
@@ -117,7 +118,7 @@ struct Daemon::Impl : std::enable_shared_from_this<Impl> {
     }
 
     bool start(std::string &error);
-    bool takeOver(std::string &error);
+    bool takeOver(const std::string &from, std::string &error);
     bool bindOwn(std::string &error);
     bool serve();
     void giveAway(const std::shared_ptr<Connection> &to);
@@ -725,8 +726,14 @@ bool Daemon::Impl::start(std::string &error) {
         }
     }
     registry = std::make_unique<server::SessionRegistry>(config.registry, config.process, protocol::SessionConfig{});
-    if (!config.takeOverFrom.empty() && !takeOver(error)) {
+    if (!config.takeOverFrom.empty() && !takeOver(config.takeOverFrom, error)) {
         return false;
+    }
+    for (const auto &from : config.alsoTakeOverFrom) {
+        std::string why;
+        if (!takeOver(from, why)) {
+            takeOverProblems.push_back(why);
+        }
     }
     if (!socketBound && !bindOwn(error)) {
         return false;
@@ -889,12 +896,11 @@ void writePid(int lockFd) {
 } // namespace
 
 // The receiving side of a handover (docs/tasks/daemon-handover.md): before we
-// listen, the daemon on config.takeOverFrom sends us its terminals and its
+// listen, the daemon on `from` sends us its terminals and its
 // sockets. Until we answer Taken nothing has changed for it; any failure here
 // lets go of what we received (never signalling a program) and leaves the old
 // daemon serving.
-bool Daemon::Impl::takeOver(std::string &error) {
-    const auto &from = config.takeOverFrom;
+bool Daemon::Impl::takeOver(const std::string &from, std::string &error) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
     sockaddr_un address{};
     address.sun_family = AF_UNIX;
@@ -1043,7 +1049,7 @@ bool Daemon::Impl::takeOver(std::string &error) {
     // Wait until the old daemon has let go (it closes the connection as it exits).
     char byte;
     (void)readExact(fd, &byte, 1, std::chrono::steady_clock::now() + std::chrono::seconds(5));
-    adopted = ids.size();
+    adopted += ids.size();
     return true;
 }
 
@@ -1313,5 +1319,6 @@ void Daemon::stop() {
 }
 ExitReason Daemon::reason() const { return impl_->exitReason; }
 std::size_t Daemon::takenOver() const { return impl_->adopted; }
+const std::vector<std::string> &Daemon::takeOverProblems() const { return impl_->takeOverProblems; }
 
 } // namespace mtd

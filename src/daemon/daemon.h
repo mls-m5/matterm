@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <sys/types.h>
+#include <vector>
 
 namespace mtd {
 
@@ -36,6 +37,9 @@ struct DaemonConfig {
     // Before listening, take over the terminals and sockets of the daemon on
     // this socket (docs/tasks/daemon-handover.md). Empty: none.
     std::string takeOverFrom;
+    // And then these too, each on its own: one that fails keeps its terminals and serves on
+    // (takeOverProblems() says why). For gathering old daemons into one (src/daemon/tidy.h).
+    std::vector<std::string> alsoTakeOverFrom;
 };
 
 // Persistent sessions, large rings, detached sessions never expire, offers the "daemon" feature.
@@ -61,6 +65,8 @@ public:
     ExitReason reason() const;
     // The terminals taken over at the start.
     std::size_t takenOver() const;
+    // Why daemons of config.alsoTakeOverFrom were not taken over (one line each).
+    const std::vector<std::string> &takeOverProblems() const;
 
 private:
     struct Impl;

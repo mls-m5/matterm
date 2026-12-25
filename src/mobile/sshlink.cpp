@@ -317,6 +317,15 @@ private:
                 reason = "Cannot start the daemon there: " + err + out;
                 return false;
             }
+            // What it did besides (old daemons' terminals gathered, empty ones stopped).
+            for (std::size_t at = 0; at < err.size();) {
+                const auto end = std::min(err.find('\n', at), err.size());
+                const std::string_view line(err.data() + at, end - at);
+                if (line.rfind("matterm-daemon: ", 0) == 0) {
+                    s_->status("Daemon: " + std::string(line.substr(16)) + ".");
+                }
+                at = end + 1;
+            }
             std::lock_guard<std::mutex> lock(s_->mutex);
             s_->connected = true;
             s_->events.push_back({Event::Kind::DaemonReady, daemonSocket_});

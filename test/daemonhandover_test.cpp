@@ -207,6 +207,37 @@ TEST_CASE("A daemon of the same version takes over the same socket") {
     EXPECT(!third.started);
 }
 
+TEST_CASE("A new daemon gathers the terminals of two daemons; one that is gone is only reported") {
+    Running a;
+    EXPECT(a.started);
+    DaemonClient firstA(a.path);
+    const auto idA = terminalWithOutput(a, firstA);
+    const std::string bPath = a.dir + "/b.sock";
+    Running b(60, std::nullopt, a.dir, [&](mtd::DaemonConfig &c) { c.socketPath = bPath; });
+    b.ownsDir = false;
+    b.path = bPath;
+    EXPECT(b.started);
+    DaemonClient firstB(b.path);
+    const auto idB = terminalWithOutput(b, firstB);
+    EXPECT(!idA.empty() && !idB.empty());
+    const std::string newPath = a.dir + "/new.sock";
+    Running fresh(60, std::nullopt, a.dir, [&](mtd::DaemonConfig &c) {
+        c.socketPath = newPath;
+        c.takeOverFrom = a.path;
+        c.alsoTakeOverFrom = {b.path, a.dir + "/none.sock"};
+    });
+    fresh.ownsDir = false;
+    EXPECT(fresh.started);
+    EXPECT_EQ(fresh.d->takenOver(), std::size_t(2));
+    EXPECT_EQ(fresh.d->takeOverProblems().size(), std::size_t(1));
+    EXPECT(joinWithin(a, kPatience));
+    EXPECT(joinWithin(b, kPatience));
+    for (const auto &path : {newPath, a.path, b.path}) { // Every old socket answers, for both.
+        const auto list = sessions(path);
+        EXPECT(list && find(*list, idA) && find(*list, idB));
+    }
+}
+
 TEST_CASE("A handover that breaks off leaves the old daemon serving its terminals") {
     Running old;
     EXPECT(old.started);

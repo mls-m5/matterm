@@ -105,7 +105,10 @@ The phone's interface:
 - **Updating matterm on the computer**: when connecting, a matterm older than the app's is replaced by
   the app's matmux and daemon (the new daemon takes the running terminals over, nothing ends). The copy
   an app installed (~/.local/share/matterm/bin) is updated without a question; a matterm the owner put
-  there is replaced only after asking.
+  there is replaced only after asking. Older daemons still running there are gathered into the new one
+  too (their terminals move over), and old ones without terminals are stopped; the status lines say
+  what was done. Only a daemon too old to hand over (before 1.3.6) that still has terminals is left,
+  with the line that stops it.
 
 ## Trying it on the desktop
 

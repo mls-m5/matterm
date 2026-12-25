@@ -1,7 +1,9 @@
 // matterm-daemon: keeps terminal sessions alive on a private Unix socket (docs/tasks/daemon.md).
 #include "daemon.h"
 #include "daemonclient.h"
+#include "tidy.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -33,8 +35,9 @@ void usage() {
                      "  --take-over           take the terminals and sockets of the newest "
                      "running daemon\n"
                      "                        over (docs/tasks/daemon-handover.md); with "
-                     "--ensure only of\n"
-                     "                        an older one, else like --ensure\n"
+                     "--ensure: of every\n"
+                     "                        older one (and stop old ones without terminals; "
+                     "src/daemon/tidy.h)\n"
                      "  --take-over-from PATH take over the daemon on PATH\n"
                      "  --version             print the control version\n"
                      "  --print-socket        print the socket path (after the "
@@ -73,6 +76,14 @@ std::string compatibleSocket() {
         }
     }
     return best;
+}
+// Each line of `text` on stderr, as the daemon's.
+void sayEach(const std::string &text) {
+    for (std::size_t at = 0; at < text.size();) {
+        const auto end = std::min(text.find('\n', at), text.size());
+        (void)std::fprintf(stderr, "matterm-daemon: %.*s\n", int(end - at), text.c_str() + at);
+        at = end + 1;
+    }
 }
 } // namespace
 
@@ -133,30 +144,62 @@ int main(int argc, char **argv) {
         (void)std::printf("%s\n", config.socketPath.c_str());
         return 0;
     }
-    if (takeOver && config.takeOverFrom.empty()) {
-        // The newest daemon that answers. With --ensure only an older one is
-        // taken over; one as new as we are is used as it is.
-        const auto mine = mtd::ownVersion();
+    std::vector<std::string> tidyNotes; // What --ensure --take-over did besides (stderr).
+    if (takeOver && ensure && config.takeOverFrom.empty()) {
+        // One daemon of this version for every terminal there is (src/daemon/tidy.h).
+        std::vector<mtd::DaemonSeen> seen;
         for (const auto &socket : mtd::daemonSocketsIn(mtd::socketDirectory())) {
             std::string why;
             const auto info = frontend::probeDaemon(socket, why, 1000);
             if (!info)
                 continue;
-            const auto &v = info->version;
-            const bool older = std::tie(v.format, v.breaking, v.additive) <
-                               std::tie(mine.format, mine.breaking, mine.additive);
-            if (ensure && !older) {
-                if (printSocket)
-                    (void)std::printf("%s\n", socket.c_str());
-                return 0;
-            }
-            // A daemon before 1.3.6 cannot hand over: --ensure then uses it
-            // (or starts one next to it) as before.
-            if (!ensure || mtd::canHandOver(v))
-                config.takeOverFrom = socket;
+            mtd::DaemonSeen d;
+            d.socket = socket;
+            d.version = info->version;
+            d.pid = info->welcome.pid;
+            // Without a status (it did not say) it counts as busy: never stopped.
+            d.sessions = info->status ? info->status->sessions : 1;
+            // Its clients besides this probe (which the daemon counts too).
+            d.clients = info->status ? (info->status->clients > 0 ? info->status->clients - 1 : 0) : 1;
+            seen.push_back(std::move(d));
+        }
+        const auto plan = mtd::planTidy(std::move(seen), mtd::ownVersion());
+        int stopped = 0;
+        for (const auto &socket : plan.stop) {
+            std::string why;
+            const auto reply = frontend::askDaemon(socket, mtd::Shutdown{0}, why, 3000);
+            const auto *done = reply ? std::get_if<mtd::ShutdownReply>(&*reply) : nullptr;
+            stopped += done && done->done;
+        }
+        if (stopped > 0)
+            tidyNotes.push_back("stopped " + std::to_string(stopped) + " old daemon" +
+                                (stopped == 1 ? "" : "s") + " without terminals");
+        for (const auto &d : plan.left)
+            tidyNotes.push_back("an old daemon (" + mtd::toString(d.version) + ") on " + d.socket +
+                                " still has " + std::to_string(d.sessions) +
+                                " terminals; to end them: matmux --daemon-stop --daemon-socket " +
+                                d.socket);
+        if (!plan.use.empty()) {
+            for (const auto &n : tidyNotes)
+                sayEach(n);
+            if (printSocket)
+                (void)std::printf("%s\n", plan.use.c_str());
+            return 0;
+        }
+        config.takeOverFrom = plan.takeOverFrom;
+        config.alsoTakeOverFrom = plan.alsoTakeOver;
+    }
+    if (takeOver && !ensure && config.takeOverFrom.empty()) {
+        // The newest daemon that answers.
+        for (const auto &socket : mtd::daemonSocketsIn(mtd::socketDirectory())) {
+            std::string why;
+            const auto info = frontend::probeDaemon(socket, why, 1000);
+            if (!info)
+                continue;
+            config.takeOverFrom = socket;
             break;
         }
-        if (config.takeOverFrom.empty() && !ensure) {
+        if (config.takeOverFrom.empty()) {
             (void)std::fprintf(stderr, "matterm-daemon: no running daemon to take over\n");
             return 1;
         }
@@ -187,7 +230,7 @@ int main(int argc, char **argv) {
         if (pid > 0) {
             // Parent: wait for the child to report; relay its error text.
             ::close(ready[1]);
-            char buf[512];
+            char buf[4096];
             const auto n = ::read(ready[0], buf, sizeof buf - 1);
             if (n >= 1 && buf[0] == 0) {
                 // "\0SOCKET\nNOTE": the socket to use, and what happened.
@@ -196,7 +239,7 @@ int main(int argc, char **argv) {
                 const std::string socket = text.substr(0, line);
                 const std::string note =
                     line == std::string::npos ? std::string() : text.substr(line + 1);
-                if (!note.empty()) (void)std::fprintf(stderr, "matterm-daemon: %s\n", note.c_str());
+                sayEach(note);
                 if (printSocket) (void)std::printf("%s\n", socket.c_str());
                 return 0;
             }
@@ -249,9 +292,18 @@ int main(int argc, char **argv) {
     }
     if (takingOver && note.empty())
         note = "took over " + std::to_string(d->takenOver()) + " terminals from " +
-               takeOverFrom;
-    if (!detach && !note.empty())
-        (void)std::fprintf(stderr, "matterm-daemon: %s\n", note.c_str());
+               takeOverFrom +
+               (fallback.alsoTakeOverFrom.empty()
+                    ? std::string()
+                    : " and " + std::to_string(fallback.alsoTakeOverFrom.size() -
+                                               d->takeOverProblems().size()) +
+                          " more daemons");
+    for (const auto &p : d->takeOverProblems())
+        tidyNotes.push_back(p);
+    for (const auto &n : tidyNotes)
+        note += (note.empty() ? "" : "\n") + n;
+    if (!detach)
+        sayEach(note);
     if (detach) {
         const std::string ok = std::string(1, '\0') + fallback.socketPath + "\n" + note;
         [[maybe_unused]] const auto w = ::write(ready[1], ok.data(), ok.size());
