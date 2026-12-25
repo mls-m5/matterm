@@ -381,6 +381,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
     };
     screen.zoomNow = zoom;
     Fling fling; // A scroll thrown with the finger goes on after it lifts.
+    double touchAt = 0; // When the finger event being handled happened (its own time, seconds).
     const auto seconds = [] { return double(SDL_GetTicks64()) / 1000; };
     const auto send = [&](const std::string &bytes) {
         if (bytes.empty()) {
@@ -605,7 +606,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
                 switch (action.kind) {
                 case Kind::Scroll:
                     touchScroll(action.amount * rowsPerUnit);
-                    fling.moved(action.amount * rowsPerUnit, seconds());
+                    fling.moved(action.amount * rowsPerUnit, touchAt);
                     break;
                 case Kind::Tap:
                     // A click for a program that has the mouse; always the
@@ -677,6 +678,9 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         const double y = double(event.tfinger.y) * height;
         const auto id = event.tfinger.fingerId;
         const auto now = SDL_GetTicks64();
+        // The event's own time: Android delivers several moves at once, and their handling time
+        // would make a slow drag look like a fast throw.
+        touchAt = event.tfinger.timestamp ? double(event.tfinger.timestamp) / 1000 : seconds();
         const auto area = areas();
         int drawableWidth = 0, drawableHeight = 0;
         SDL_GetRendererOutputSize(
@@ -834,7 +838,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
                        ? touch.move(int(id), x, y, now)
                        : touch.up(int(id), now));
         if (lastFinger && !touch.active()) {
-            fling.released(seconds()); // Still moving: the scroll goes on.
+            fling.released(touchAt); // Still moving: the scroll goes on.
         }
         return true;
     };

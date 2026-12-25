@@ -81,4 +81,42 @@ TEST_CASE("A wild flick is capped, and a long pause is not a long throw") {
     EXPECT(std::abs(step) <= 400 * 0.1 + 1e-9);
 }
 
+TEST_CASE("A slow drag whose finger rolls back as it lifts does not throw the view back") {
+    Fling fling;
+    for (int i = 0; i < 8; ++i) {
+        fling.moved(0.08, i * 0.012); // About 7 rows a second, downwards.
+    }
+    fling.moved(-0.3, 0.1); // The finger rolls as it leaves the glass.
+    fling.released(0.105);
+    EXPECT(!fling.active() || fling.step(1.0 / 60) > 0);
+    Fling back;
+    for (int i = 0; i < 8; ++i) {
+        back.moved(0.08, i * 0.012);
+    }
+    back.moved(-0.3, 0.1);
+    back.released(0.105);
+    EXPECT(!back.active());
+}
+
+TEST_CASE("Moves that came in together, without time between them, are not a fast throw") {
+    Fling fling;
+    for (int i = 0; i < 5; ++i) {
+        fling.moved(0.2, 1.0); // All with the same time.
+    }
+    fling.released(1.005);
+    EXPECT(!fling.active());
+}
+
+TEST_CASE("The speed is the slope of the drag, not its last jitter") {
+    Fling fling;
+    const double rows[] = {1.0, 1.2, 0.8, 1.1, 0.9, 1.0, 1.0};
+    for (int i = 0; i < 7; ++i) {
+        fling.moved(rows[i], i * 0.016); // About 62 rows a second.
+    }
+    fling.released(6 * 0.016 + 0.005);
+    EXPECT(fling.active());
+    const double first = fling.step(1.0 / 60);
+    EXPECT(first > 0.6 && first < 1.3);
+}
+
 TEST_SUIT_END
