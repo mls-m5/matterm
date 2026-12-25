@@ -49,6 +49,22 @@ struct SdlRuntime {
 };
 } // namespace
 
+namespace {
+// SDL's renderer rescales every finger event by its viewport of the moment (an event watch, run on
+// the thread that sends the event: Android's), while this window's thread changes the viewport as
+// it draws (the row of extra keys, notes): a finger then came out up to a ninth off, or at the
+// edge, and a slow scroll jumped back and forth. This filter runs before that watch and keeps the
+// position as it came in dx and dy, which nothing here uses otherwise; the touch handling reads
+// it there.
+int SDLCALL keepFingerPosition(void *, SDL_Event *event) {
+    if (event->type == SDL_FINGERDOWN || event->type == SDL_FINGERUP || event->type == SDL_FINGERMOTION) {
+        event->tfinger.dx = event->tfinger.x;
+        event->tfinger.dy = event->tfinger.y;
+    }
+    return 1;
+}
+} // namespace
+
 int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &host) {
     if (config.touchUi) {
         // Fingers are gestures (below); SDL must not also fake a mouse, nor fingers from a mouse
@@ -56,6 +72,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         // jump back and forth).
         SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
         SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+        SDL_SetEventFilter(keepFingerPosition, nullptr);
     }
     SdlRuntime runtime;
     int fontSize = config.fontSize;
@@ -758,15 +775,16 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         }
         int width = 0, height = 0;
         SDL_GetWindowSize(window.get(), &width, &height);
-        const double x = double(event.tfinger.x) * width;
-        const double y = double(event.tfinger.y) * height;
+        // Where the finger is, as keepFingerPosition saved it (see there).
+        const double x = double(event.tfinger.dx) * width;
+        const double y = double(event.tfinger.dy) * height;
         const auto id = event.tfinger.fingerId;
         const auto now = SDL_GetTicks64();
         // The event's own time: Android delivers several moves at once, and their handling time
         // would make a slow drag look like a fast throw.
         touchAt = event.tfinger.timestamp ? double(event.tfinger.timestamp) / 1000 : seconds();
         scrollRecord.finger(touchAt, event.type == SDL_FINGERDOWN ? 'd' : event.type == SDL_FINGERMOTION ? 'm' : 'u', y,
-                            event.tfinger.touchId, id, event.tfinger.y, height);
+                            event.tfinger.touchId, id, event.tfinger.dy, height);
         // Fingers of one touch device at a time, and none that SDL made up from a mouse.
         if (event.tfinger.touchId == SDL_MOUSE_TOUCHID) {
             return true;

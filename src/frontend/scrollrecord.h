@@ -13,8 +13,6 @@
 //   ["A", t, action, pointers, id, y, rawY, viewHeight, viewTop, history, tool, source]
 //                                           Android's own MotionEvent, before SDL (getY, getRawY,
 //                                           the view's height and place on the screen)
-//   ["P", t, action, id, y, height]         what the app handed SDL for it: y (0..1) and the
-//                                           height it divided by (MattermSurface)
 //   ["S", t, source, rows]                  scrolled: "drag" or "fling", by rows (+: towards older)
 //   ["V", t, target, shown, px, first]      a frame: the viewport's target and shown offsets (rows
 //                                           from the bottom), the pixel offset drawn, the first row

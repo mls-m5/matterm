@@ -104,12 +104,4 @@ extern "C" JNIEXPORT void JNICALL Java_se_laserskold_matterm_MattermSurface_nati
     frontend::ScrollRecord::fromElsewhere(row);
 }
 
-// MattermSurface.nativeTouchPassed: what was handed to SDL for a finger (the scroll record's P rows).
-extern "C" JNIEXPORT void JNICALL Java_se_laserskold_matterm_MattermSurface_nativeTouchPassed(
-    JNIEnv *, jclass, jint action, jint id, jfloat y, jfloat height) {
-    char row[160];
-    std::snprintf(row, sizeof row, "[\"P\",%.3f,%d,%d,%.6f,%.1f]", double(SDL_GetTicks64()) / 1000, int(action),
-                  int(id), double(y), double(height));
-    frontend::ScrollRecord::fromElsewhere(row);
-}
 #endif

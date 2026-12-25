@@ -114,10 +114,11 @@ $ANDROID_HOME/ndk/*/ndk-stack -sym build-android/symbols/arm64-v8a -i crash.txt
 - **The background**: `ConnectionService`, a foreground service with a notification, keeps the
   process alive while connected; the connection itself runs on the ssh link's own thread.
 - **Scrolling**: fractional rows drawn at whole pixels; a throw from the finger's own event times
-  (`src/frontend/fling.h`). The fingers are passed to SDL by `MattermSurface`, scaled by the view's
-  own size: SDL's surface scaled some by a stale surface height (172 pixels short, or 0, with the
-  keyboard up), and a slow scroll jumped. The scroll record's format is described in
-  `src/frontend/scrollrecord.h` (its "A" rows are Android's own MotionEvents).
+  (`src/frontend/fling.h`). SDL's renderer rescales finger events by its viewport of the moment,
+  from the thread that sends them, while the window draws with other viewports: the window keeps
+  each finger's position in an event filter that runs first (`keepFingerPosition` in
+  `app/support/terminalwindow.cpp`). The scroll record's format is described in
+  `src/frontend/scrollrecord.h` (its "A" rows are Android's own MotionEvents, from `MattermSurface`).
 - **Fonts**: characters JetBrains Mono lacks come first from the Noto symbol fonts shipped beside it,
   then from the phone's own fonts (/system/fonts), colour emoji too, one cell wide for now.
 - **Limits**: a local forward listens on the phone's 127.0.0.1 only; a remote one asks the computer
