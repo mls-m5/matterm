@@ -143,7 +143,8 @@ void drawWrapMarks(const Impl &s,
                    int width,
                    int height,
                    bool external,
-                   float verticalInset) {
+                   float verticalInset,
+                   float scrollY) {
     if (frame.wrapMarks.empty() || rows == 0) {
         return;
     }
@@ -183,7 +184,7 @@ void drawWrapMarks(const Impl &s,
         if (!frame.wrapMarks[y]) {
             continue;
         }
-        const float top = float(y) * s.cellHeight + frame.verticalOffsetPixels +
+        const float top = float(y) * s.cellHeight + scrollY +
                           verticalInset;
         if (top + float(s.cellHeight) <= 0 || top >= float(textHeight)) {
             continue;
@@ -224,6 +225,9 @@ void SdlBackend::render(const RenderFrame &frame) {
                                      !std::isfinite(frame.scrollbar.size)))) {
         throw std::invalid_argument("Invalid frame viewport");
     }
+    // The scroll offset in whole pixels, once for the frame: every quad rounded on its own would
+    // put the text and its backgrounds a pixel apart now and then, and a slow scroll would shake.
+    const float scrollY = std::round(frame.verticalOffsetPixels);
     const bool external = s.externalTrack.has_value();
     const int textWidth = frame.scrollbar.visible && !external
                               ? std::max(0, width - scrollbarWidth)
@@ -246,7 +250,7 @@ void SdlBackend::render(const RenderFrame &frame) {
             : std::min(
                   frame.cells.rows(),
                   std::size_t(std::ceil((double(textHeight) -
-                                         double(frame.verticalOffsetPixels)) /
+                                         double(scrollY)) /
                                         s.cellHeight)));
     // The edge cells' backgrounds, to paint the leftover pixels like them.
     std::vector<Rgb8> rowEdge(rows), columnEdge(columns), topEdge(columns);
@@ -275,7 +279,7 @@ void SdlBackend::render(const RenderFrame &frame) {
             const auto &cell = row.data()[x];
             const float left = float(x) * s.cellWidth;
             const float top = float(y) * s.cellHeight +
-                              frame.verticalOffsetPixels + verticalInset;
+                              scrollY + verticalInset;
             auto colors = palette.resolve(cell);
             const auto baseBackground = colors.background;
             if (filledBlock && std::size_t(frame.cursor.column) == x &&
@@ -400,7 +404,7 @@ void SdlBackend::render(const RenderFrame &frame) {
         // beside them, as the reserved scrollbar strip does.
         const float cellsRight = float(columns) * s.cellWidth;
         const float cellsBottom = float(rows) * s.cellHeight +
-                                  frame.verticalOffsetPixels + verticalInset;
+                                  scrollY + verticalInset;
         auto color = [](Rgb8 c) { return SDL_Color{c.r, c.g, c.b, 255}; };
         if (verticalInset > 0) {
             for (std::size_t x = 0; x < columns; ++x) {
@@ -422,7 +426,7 @@ void SdlBackend::render(const RenderFrame &frame) {
             for (std::size_t y = 0; y < rows; ++y) {
                 s.backgrounds.quad(cellsRight,
                                    float(y) * s.cellHeight +
-                                       frame.verticalOffsetPixels +
+                                       scrollY +
                                        verticalInset,
                                    float(textWidth) - cellsRight,
                                    float(s.cellHeight),
@@ -492,7 +496,7 @@ void SdlBackend::render(const RenderFrame &frame) {
         SDL_FRect rect{(float(cursor.column) + cursor.columnOffset) *
                            s.cellWidth,
                        (float(cursor.row) + cursor.rowOffset) * s.cellHeight +
-                           frame.verticalOffsetPixels + verticalInset,
+                           scrollY + verticalInset,
                        float(s.cellWidth),
                        float(s.cellHeight)};
         check(SDL_SetRenderDrawColor(s.renderer.get(),
@@ -571,7 +575,8 @@ void SdlBackend::render(const RenderFrame &frame) {
                   width,
                   height,
                   external,
-                  float(verticalInset));
+                  float(verticalInset),
+                  scrollY);
 }
 
 void SdlBackend::beginFrame(Rgb8 background) {

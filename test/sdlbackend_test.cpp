@@ -10,6 +10,7 @@
 #include <SDL_ttf.h>
 
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <memory>
 #include <stdexcept>
@@ -891,6 +892,47 @@ TEST_CASE("The atlas generation grows at each present, and a bad pane area "
     }
     // Still usable, with the whole drawable.
     fixture.backend->render(RenderFrame{cells.view(), {}});
+}
+
+TEST_CASE("A scroll between whole pixels moves text and backgrounds together, in whole pixels") {
+    // Each glyph and background rounded on its own put them a pixel apart at some offsets: a slow
+    // scroll shook. The image at any offset is the one at 0, moved by the rounded offset.
+    Fixture fixture;
+    TerminalModel model(8, 4);
+    model.setColors({240, 240, 240}, {60, 90, 120});
+    model.eraseDisplay(TerminalModel::EraseMode::All);
+    for (int row = 0; row < 4; ++row) {
+        model.moveCursor(0, row);
+        model.write(U"Ab\u2588gy|");
+    }
+    auto *renderer = SDL_GetRenderer(fixture.window.get());
+    const auto image = [&](float offset) {
+        auto frame = model.frame(fixture.backend->cellHeight());
+        frame.cursor.visible = false;
+        frame.verticalOffsetPixels = offset;
+        fixture.backend->clear({0, 0, 0});
+        fixture.backend->render(frame);
+        std::vector<Uint32> pixels(320 * 160);
+        if (SDL_RenderReadPixels(renderer, nullptr, SDL_PIXELFORMAT_ARGB8888, pixels.data(), 320 * 4) < 0) {
+            throw std::runtime_error(SDL_GetError());
+        }
+        return pixels;
+    };
+    const auto still = image(0);
+    const int cell = fixture.backend->cellHeight();
+    int mismatched = 0;
+    for (float offset = -0.1f; offset > -float(cell) + 0.5f; offset -= 0.15f) {
+        const auto moved = image(offset);
+        const int shift = int(std::lround(offset));
+        for (int y = cell; y < 3 * cell; ++y) { // Rows away from the edges.
+            for (int x = 0; x < 8 * fixture.backend->cellWidth(); ++x) {
+                if ((moved[y * 320 + x] & 0xffffff) != (still[(y - shift) * 320 + x] & 0xffffff)) {
+                    ++mismatched;
+                }
+            }
+        }
+    }
+    EXPECT_EQ(mismatched, 0);
 }
 
 TEST_SUIT_END
