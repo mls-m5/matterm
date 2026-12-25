@@ -135,7 +135,7 @@ private:
 
     void add(Op op) {
         if (closed_) {
-            fail(op, "the connection to the daemon ended");
+            report(op, "the connection to the daemon ended");
             return;
         }
         ops_.push_back(std::move(op));
@@ -247,38 +247,36 @@ private:
         }
         if (op.kind == Op::Kind::Download) {
             const auto *data = std::get_if<mtd::FileData>(&*reply);
-            if (data && op.sourceDone) { // Asked past the end: only waited for.
-                if (op.waiting == 0) {
-                    return finish({});
-                }
-                return;
-            }
-            if (!data || data->offset != op.written) {
+            if (!data) {
                 return finish("an unexpected answer");
             }
-            op.started = true;
-            op.total = data->size;
-            if (!posix::writeAll(op.fd.get(), data->data)) {
-                return finish("cannot write the file on this phone");
-            }
-            op.written += data->data.size();
-            if (op.progress) {
-                op.progress(op.written, op.total);
-            }
-            if (data->data.empty() || op.written >= op.total) {
-                if (op.written < op.total) {
-                    return finish("the file got shorter while it was fetched");
+            if (!op.sourceDone) { // (Else an answer asked past the end: only waited for.)
+                if (data->offset != op.written) {
+                    return finish("an unexpected answer");
                 }
-                // Answers still on their way (asked past the end) are dropped with the session's
-                // order intact: wait for them.
-                op.sourceDone = true;
+                op.started = true;
+                op.total = data->size;
+                if (!posix::writeAll(op.fd.get(), data->data)) {
+                    return finish("cannot write the file on this phone");
+                }
+                op.written += data->data.size();
+                if (op.progress) {
+                    op.progress(op.written, op.total);
+                }
+                if (data->data.empty() || op.written >= op.total) {
+                    if (op.written < op.total) {
+                        return finish("the file got shorter while it was fetched");
+                    }
+                    // Answers still on their way (asked past the end) are waited for, so that the
+                    // next operation's answers are its own.
+                    op.sourceDone = true;
+                }
+            }
+            if (op.sourceDone) {
                 if (op.waiting == 0) {
-                    return finish({});
+                    finish({});
                 }
                 return;
-            }
-            if (op.sourceDone && op.waiting == 0) {
-                return finish({});
             }
             return pump();
         }
@@ -304,23 +302,10 @@ private:
         }
         Op op = std::move(ops_.front());
         ops_.pop_front();
-        op.fd.reset();
         // Answers to what it had already asked would be taken for the next one's: the rest
         // cannot go on this connection.
         const bool broken = !error.empty() && op.waiting > 0;
-        if (op.kind == Op::Kind::List) {
-            if (op.listed) {
-                if (error.empty()) {
-                    op.listed(std::move(op.listing), {});
-                }
-                else {
-                    op.listed(std::nullopt, error);
-                }
-            }
-        }
-        else if (op.done) {
-            op.done(error);
-        }
+        report(op, error);
         if (broken) {
             failAll("stopped after: " + error);
         }
@@ -329,22 +314,23 @@ private:
         }
     }
 
-    void fail(Op &op, const std::string &error) {
+    // Closes the operation's file and tells its callback how it ended.
+    static void report(Op &op, const std::string &error) {
         op.fd.reset();
-        if (op.kind == Op::Kind::List) {
-            if (op.listed) {
-                op.listed(std::nullopt, error);
+        if (op.kind != Op::Kind::List) {
+            if (op.done) {
+                op.done(error);
             }
         }
-        else if (op.done) {
-            op.done(error);
+        else if (op.listed) {
+            op.listed(error.empty() ? std::optional<Listing>(std::move(op.listing)) : std::nullopt, error);
         }
     }
     void failAll(const std::string &error) {
         auto ops = std::move(ops_);
         ops_.clear();
         for (auto &op : ops) {
-            fail(op, error);
+            report(op, error);
         }
         closeQuietly();
     }
