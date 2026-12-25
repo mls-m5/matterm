@@ -1241,9 +1241,7 @@ private:
             }
             if (c == '\x7f' || c == '\b') {
                 if (!typed_.empty()) {
-                    do {
-                        typed_.pop_back();
-                    } while (!typed_.empty() && (static_cast<unsigned char>(typed_.back()) & 0xc0) == 0x80);
+                    mobile::text::eraseLast(typed_);
                     if (!asking_->secret) {
                         screen_->print("\b \b");
                     }
