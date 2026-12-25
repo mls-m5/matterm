@@ -1,7 +1,9 @@
 # An Android app: ssh and coming back after sleep (plan)
 
-Status: phases 1 to 3 built (android/README.md); phase 1 tried on the owner's phone, phases 2 and 3
-on the desktop and in tests. Written 2026-12-24 at the owner's request ("start planning an Android app
+Status: phases 1 to 3 built and in use on the owner's phone (android/README.md), with more since:
+files to and from the computer, a notification that keeps the connection (and its forwarded ports)
+going in the background, coming back to the same terminal after Android ended the app, and the
+app updating matterm on the computer. Phase 4 has begun (several computers, F-Droid metadata). Written 2026-12-24 at the owner's request ("start planning an Android app
 that supports ssh and reconnects when the phone has been asleep"). Facts marked *to verify* were not
 checked against the libraries' documentation or a phone.
 
@@ -154,7 +156,8 @@ sent. Android's connectivity callback is not used.
 
 - Several saved computers; the session list per computer; names (`e`) and ending (`x`) as in `matmux`.
 - Settings (font size, colours) shared with the desktop's settings.json format.
-- Distribution: a signed APK the owner sideloads; F-Droid or Play later.
+- Distribution: a signed APK the owner sideloads; F-Droid next (the recipe is in android/fdroid,
+  the steps in android/RELEASING.md); Play perhaps later.
 
 ## 4. Decisions for the owner
 

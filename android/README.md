@@ -207,10 +207,9 @@ getting only what it wrote meanwhile.
 
 ## Not done yet
 
-- Tried on the desktop and in tests, not yet on a phone or an emulator (there is none here).
-- The keyboard and the system bars: from Android 15 an app draws under them and `adjustResize` no
-  longer shrinks the window, so `MattermActivity` pads SDL's layout by what they cover (window insets);
-  the terminal and the extra keys then stay above the keyboard.
+- Tried on the owner's phone, the desktop and in tests; there is no emulator here, so what is new is
+  tried on the phone after it is built (lately: files with Android's picker, the background
+  notification).
 - The Back button: with the keyboard shown it hides the keyboard; without, it closes the app (SDL's
   default). The terminals stay on the computer.
 - Keys typed while the app connects again are not sent (they would go to a dead connection).
