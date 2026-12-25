@@ -143,6 +143,8 @@ public:
     // Scrolling stops on whole rows (default: pixel scrolling, it may stop inside a row).
     void setSnapScrollToRows(bool snap);
     void scrollBy(double rows);
+    // Without easing: the view follows a finger as it moves.
+    void scrollByNow(double rows);
     void scrollToOldest();
     void followTail();
     void advanceViewport(double seconds);

@@ -46,6 +46,11 @@ void ScrollViewport::scrollBy(double rows) {
     }
 }
 
+void ScrollViewport::scrollNow(double rows) {
+    scrollBy(rows);
+    displayed_ = target_;
+}
+
 void ScrollViewport::oldest() {
     target_ = maxOffset();
 }

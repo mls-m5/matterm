@@ -500,7 +500,9 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
     // One finger dragged `rows` text rows (positive: down, like wheel up).
     const auto touchScroll = [&](double rows) {
         if (!mouseTracking() && !model.alternateScreen()) {
-            model.scrollBy(rows);
+            // At once: eased, the view would trail the finger (a throw is smooth by itself, a
+            // small step every frame).
+            model.scrollByNow(rows);
             return;
         }
         touchRows += rows;

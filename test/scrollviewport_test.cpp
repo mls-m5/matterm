@@ -261,4 +261,15 @@ TEST_CASE("Snapping never leaves the scrollable range") {
     EXPECT(viewport.atTail());
 }
 
+TEST_CASE("scrollNow shows the new place at once; scrollBy eases into it") {
+    ScrollViewport viewport;
+    viewport.setGeometry(400, 24);
+    viewport.scrollBy(3);
+    EXPECT(viewport.offset() == 0); // Eased: not there yet.
+    viewport.scrollNow(2.5);
+    EXPECT(viewport.offset() == 5.5 && viewport.targetOffset() == 5.5);
+    viewport.scrollNow(-1000); // Clamped like scrollBy.
+    EXPECT(viewport.offset() == 0 && viewport.atTail());
+}
+
 TEST_SUIT_END

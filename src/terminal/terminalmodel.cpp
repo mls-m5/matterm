@@ -1146,6 +1146,9 @@ void TerminalModel::setSnapScrollToRows(bool snap) {
 void TerminalModel::scrollBy(double rows) {
     impl_->active().viewport.scrollBy(rows);
 }
+void TerminalModel::scrollByNow(double rows) {
+    impl_->active().viewport.scrollNow(rows);
+}
 void TerminalModel::scrollToOldest() {
     impl_->active().viewport.oldest();
 }

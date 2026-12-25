@@ -10,6 +10,8 @@ class ScrollViewport {
 public:
     void setGeometry(std::size_t retainedRows, std::size_t visibleRows);
     void scrollBy(double rows);
+    // The same, shown at once instead of eased into (a finger drags the view itself).
+    void scrollNow(double rows);
     void oldest();
     void followTail();
     void advance(double seconds);
