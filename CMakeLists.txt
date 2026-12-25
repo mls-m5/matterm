@@ -289,10 +289,10 @@ if(MATTERM_BUILD_DEMO AND NOT EMSCRIPTEN)
         endif()
         if(ANDROID)
             # SDL's Java activity loads libmain.so and calls its SDL_main.
-            add_library(matterm-mobile SHARED app/mobile/main.cpp)
+            add_library(matterm-mobile SHARED app/mobile/main.cpp app/mobile/filetransfers.cpp app/mobile/android.cpp)
             set_target_properties(matterm-mobile PROPERTIES OUTPUT_NAME main)
         else()
-            add_executable(matterm-mobile app/mobile/main.cpp)
+            add_executable(matterm-mobile app/mobile/main.cpp app/mobile/filetransfers.cpp app/mobile/android.cpp)
         endif()
         target_link_libraries(matterm-mobile PRIVATE matterm-mobile-core matterm-terminalwindow matterm::fakeos)
         # The release (VERSION): which GitHub release the app downloads matmux from, when it has none.

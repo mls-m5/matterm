@@ -5,7 +5,8 @@
 // `matmux --last` comes back to the same terminal. The pretend system is there too (d).
 #include "computers.h"
 #include "daemonsession.h"
-#include "filesession.h"
+#include "android.h"
+#include "filetransfers.h"
 #include "fontpath.h"
 #include "launcher.h"
 #include "palette.h"
@@ -21,17 +22,10 @@
 #include "vtparser.h"
 
 #include <SDL.h>
-#ifdef __ANDROID__
-#include <jni.h>
-#endif
-#include <fcntl.h>
-#include <mutex>
-#include <unistd.h>
 
 #include <algorithm>
-#include <cstdio>
-#include <ctime>
 #include <sys/stat.h>
+#include <ctime>
 #include <charconv>
 #include <chrono>
 #include <filesystem>
@@ -45,36 +39,6 @@
 #include <vector>
 
 namespace {
-
-// Files the system's picker gave (Android): what for, the descriptor (-1: none, with the error
-// in `name` or nothing when the owner cancelled), the name shown for it and its size (-1: unknown).
-constexpr int kDocumentSend = 1, kDocumentSave = 2;
-struct Document {
-    int purpose = 0;
-    posix::UniqueFd fd;
-    std::string name;
-    long long size = -1;
-};
-// Filled on Android's UI thread, emptied on the GUI thread.
-class Documents {
-public:
-    void add(Document d) {
-        std::lock_guard lock(mutex_);
-        waiting_.push_back(std::move(d));
-    }
-    std::vector<Document> take() {
-        std::lock_guard lock(mutex_);
-        return std::exchange(waiting_, {});
-    }
-
-private:
-    std::mutex mutex_;
-    std::vector<Document> waiting_;
-};
-Documents &documents() {
-    static Documents d;
-    return d;
-}
 
 void usage(std::ostream &out, const char *program) {
     out << "Usage: " << program << " [OPTIONS]\n\n"
@@ -234,12 +198,6 @@ public:
                     remember();
                 }
             }
-            if (files_) {
-                files_->poll();
-                if (files_ && files_->ended() && !files_->busy()) {
-                    files_.reset();
-                }
-            }
             // By index: an answer may ask the next question (calls_ grows meanwhile).
             for (std::size_t i = 0; i < calls_.size(); ++i) {
                 calls_[i]->poll();
@@ -250,7 +208,7 @@ public:
         else if (state_ == State::Waiting && now >= retryAt_) {
             connect(true);
         }
-        takeDocuments();
+        transfers_.poll();
         keepAlive();
         // What a link's callback decided, done now that no callback runs.
         // In order: two can come from one frame (the connection lost, and with it the
@@ -576,10 +534,7 @@ private:
         std::error_code ignored;
         std::filesystem::remove(path("resume"), ignored); // On the list: nothing to come back to.
         dropTerminal();
-        files_.reset();
-        dropOutgoing();
-        pendingFetch_.clear();
-        listedFolder_.clear();
+        transfers_.reset();
         calls_.clear();
         ssh_.reset();
         demo_.reset();
@@ -779,7 +734,7 @@ private:
                         say("Using matmux instead (no side menu of terminals) ...");
                         later([this] {
                             modeOverride_ = mobile::Computer::Mode::Matmux;
-                            files_.reset();
+                            transfers_.reset();
                             ssh_.reset();
                             connect(true);
                         });
@@ -975,11 +930,7 @@ private:
                 items.push_back({"Previous terminal", "previous"});
             }
             if (!currentId_.empty()) {
-                items.push_back({"Fetch a file from the computer", "fetch"});
-                items.push_back({"Send a file to the computer", "send"});
-                if (files_ && files_->busy()) {
-                    items.push_back({"Stop fetching or sending", "files-stop"});
-                }
+                transfers_.commands(items);
                 items.push_back({"Rename this terminal", "rename", "New name:", sideMenu_.content().currentName});
                 items.push_back({"End this terminal", "end", "Type yes to end it:"});
             }
@@ -1047,40 +998,7 @@ private:
         else if (id == "paste") {
             screen_->paste();
         }
-        else if (id == "fetch") {
-            filesAt({}, false);
-        }
-        else if (id == "send") {
-            pickToSend();
-        }
-        else if (id == "send-path") {
-            sendLocalPath(words);
-        }
-        else if (id == "files-stop") {
-            if (files_) {
-                files_->cancel();
-            }
-        }
-        else if (id == "fetch-up" || id == "send-up") {
-            const auto slash = listedFolder_.rfind('/');
-            filesAt(slash == 0 || slash == std::string::npos ? "/" : listedFolder_.substr(0, slash), id == "send-up");
-        }
-        else if (id == "fetch-dir") {
-            filesAt(joinPath(listedFolder_, words), false);
-        }
-        else if (id == "fetch-file") {
-            pickToSave(joinPath(listedFolder_, words));
-        }
-        else if (id == "send-to") {
-            sendInto(words.empty() ? listedFolder_ : joinPath(listedFolder_, words), false);
-        }
-        else if (id == "send-replace") {
-            if (words == "yes") {
-                sendInto(replaceFolder_, true);
-            }
-            else {
-                dropOutgoing();
-            }
+        else if (transfers_.run(id, words)) {
         }
         else if (id == "next" || id == "previous") {
             const auto &list = sideMenu_.content().terminals;
@@ -1226,7 +1144,7 @@ private:
     void lostConnection(const std::string &why) {
         streamClosedAt_ = 0;
         dropTerminal(); // Keeps the offset: only what was missed comes after connecting again.
-        files_.reset();
+        transfers_.reset();
         calls_.clear();
         ssh_.reset();
         ++attempts_;
@@ -1262,193 +1180,6 @@ private:
     }
 
 
-    // ---- Files to and from the computer (src/mobile/filesession.h) ----
-
-    static std::string joinPath(const std::string &folder, const std::string &relative) {
-        return folder == "/" ? "/" + relative : folder + "/" + relative;
-    }
-    static std::string baseName(const std::string &path) {
-        return path.substr(path.rfind('/') + 1);
-    }
-    static std::string sizeText(std::uint64_t bytes) {
-        const char *units[] = {"B", "kB", "MB", "GB", "TB"};
-        double value = double(bytes);
-        int unit = 0;
-        while (value >= 1000 && unit < 4) {
-            value /= 1000;
-            ++unit;
-        }
-        char text[32];
-        std::snprintf(text, sizeof text, unit == 0 || value >= 100 ? "%.0f %s" : "%.1f %s", value, units[unit]);
-        return text;
-    }
-
-    // The session for files, opened when first needed (a control connection of its own).
-    mobile::FileSession *files() {
-        if (!files_ || files_->ended()) {
-            files_.reset();
-            const int fd = ssh_ && ssh_->connected() && tabs() ? ssh_->openStream() : -1;
-            if (fd < 0) {
-                note("Not connected to the computer's daemon");
-                return nullptr;
-            }
-            files_ = std::make_unique<mobile::FileSession>(fd);
-        }
-        return files_.get();
-    }
-
-    // Lists `folder` (empty: where the shown terminal is) in the palette: files to fetch, or
-    // (`sending`) folders to send the chosen file into.
-    void filesAt(const std::string &folder, bool sending) {
-        if (folder.empty()) {
-            const int fd = ssh_ && ssh_->connected() && tabs() && !currentId_.empty() ? ssh_->openStream() : -1;
-            if (fd < 0) {
-                note("Not connected to the computer's daemon");
-                return;
-            }
-            mtd::GetSessionDetails request;
-            request.ids = {currentId_};
-            calls_.push_back(std::make_unique<mobile::ControlCall>(
-                fd, request, [this, sending](std::optional<mtd::ControlReply> reply, const mtd::ControlWelcome &) {
-                    std::string cwd;
-                    if (const auto *d = reply ? std::get_if<mtd::SessionDetails>(&*reply) : nullptr) {
-                        if (!d->rows.empty()) {
-                            cwd = d->rows.front().cwd;
-                        }
-                    }
-                    if (cwd.empty() || cwd.front() != '/') {
-                        note("The daemon did not say where this terminal is");
-                        dropOutgoing();
-                        return;
-                    }
-                    later([this, cwd, sending] { filesAt(cwd, sending); });
-                }));
-            return;
-        }
-        auto *session = files();
-        if (!session) {
-            dropOutgoing();
-            return;
-        }
-        note("Listing " + folder + " ...");
-        session->list(folder, [this, sending](std::optional<mobile::FileSession::Listing> listing, const std::string &error) {
-            if (!listing) {
-                note("Could not list: " + error);
-                dropOutgoing();
-                return;
-            }
-            showListing(std::move(*listing), sending);
-        });
-    }
-
-    void showListing(mobile::FileSession::Listing listing, bool sending) {
-        listedFolder_ = listing.folder;
-        listedPaths_.clear();
-        std::vector<mobile::Palette::Item> items;
-        if (sending) {
-            items.push_back({"Here: " + listing.folder, "send-to"});
-        }
-        if (listing.folder != "/") {
-            items.push_back({".. (the folder above)", sending ? "send-up" : "fetch-up"});
-        }
-        for (const auto &e : listing.entries) {
-            listedPaths_.push_back(e.path);
-            if (e.folder) {
-                items.push_back({e.path + "/", (sending ? "send-to:" : "fetch-dir:") + e.path});
-            }
-            else if (!sending) {
-                items.push_back({e.path, "fetch-file:" + e.path, {}, {}, sizeText(e.size)});
-            }
-        }
-        if (listing.truncated) {
-            items.push_back({"(more files than listed: go into a folder)", "noop"});
-        }
-        std::string where = listing.folder;
-        palette_.open(std::move(items), (sending ? "Send " + outgoingName_ + " into " : "Fetch from ") + where);
-        paletteOpen_ = true;
-        menuOpen_ = false;
-        drawPalette();
-    }
-
-    // Progress, at most a few times a second, as a note.
-    void progressNote(const std::string &what, std::uint64_t done, std::uint64_t total) {
-        const auto now = SDL_GetTicks64();
-        if (now - progressAt_ < 300 && done < total) {
-            return;
-        }
-        progressAt_ = now;
-        note(what + " " + sizeText(done) + (total > 0 ? " of " + sizeText(total) : std::string()) +
-                      (total > 0 ? " (" + std::to_string(done * 100 / std::max<std::uint64_t>(total, 1)) + "%)" : std::string()));
-    }
-
-    // Fetches `path` into `fd` (a file this phone's user chose).
-    void fetchInto(const std::string &path, int fd, const std::string &shownAs) {
-        auto *session = files();
-        if (!session) {
-            ::close(fd);
-            return;
-        }
-        const std::string name = baseName(path);
-        session->download(
-            path, fd, [this, name](std::uint64_t done, std::uint64_t total) { progressNote("Fetching " + name, done, total); },
-            [this, name, shownAs](const std::string &error) {
-                note(error.empty() ? "Fetched " + name + (shownAs.empty() ? std::string() : " to " + shownAs)
-                                            : "Could not fetch " + name + ": " + error);
-            });
-    }
-
-    // The file to send is chosen (fd and name): where on the computer?
-    void outgoing(int fd, const std::string &name, std::uint64_t size) {
-        dropOutgoing();
-        outgoingFd_.reset(fd);
-        outgoingName_ = name.empty() ? "file" : name;
-        outgoingSize_ = size;
-        filesAt({}, true);
-    }
-    void dropOutgoing() {
-        outgoingFd_.reset();
-    }
-
-    // `name` in `folder`, as a path relative to the folder listed last (`folder` is that one or
-    // one under it).
-    std::string relativeToListed(const std::string &folder, const std::string &name) const {
-        if (folder.size() <= listedFolder_.size()) {
-            return name;
-        }
-        const std::size_t skip = listedFolder_.size() + (listedFolder_ == "/" ? 0 : 1);
-        return folder.substr(skip) + "/" + name;
-    }
-
-    // Sends the chosen file into `folder`; one that is there already only after a yes.
-    void sendInto(const std::string &folder, bool replace) {
-        if (!outgoingFd_) {
-            note("No file chosen to send");
-            return;
-        }
-        const std::string relative = relativeToListed(folder, outgoingName_);
-        if (!replace && std::find(listedPaths_.begin(), listedPaths_.end(), relative) != listedPaths_.end()) {
-            replaceFolder_ = folder;
-            palette_.ask({"Replace it", "send-replace", outgoingName_ + " is there already. Type yes to replace it:"});
-            paletteOpen_ = true;
-            drawPalette();
-            return;
-        }
-        auto *session = files();
-        if (!session) {
-            dropOutgoing();
-            return;
-        }
-        const std::string name = outgoingName_, target = joinPath(folder, name);
-        session->upload(
-            outgoingFd_.release(), outgoingSize_, target, replace,
-            [this, name](std::uint64_t done, std::uint64_t total) { progressNote("Sending " + name, done, total); },
-            [this, name, target](const std::string &error) {
-                note(error.empty()      ? "Sent " + name + " to " + target
-                              : error == "exists" ? name + " is there already; not replaced"
-                                                  : "Could not send " + name + ": " + error);
-            });
-    }
-
     // While a connection is up (or being made again) the phone shows a notification and Android
     // lets the app go on in the background (MattermActivity.connection, ConnectionService):
     // forwarded ports stay open for the browser, and the terminal for coming back to. The
@@ -1470,130 +1201,7 @@ private:
         if (smoking_) {
             std::cout << "kept alive: " << (title.empty() ? std::string("no") : title + "; " + text) << "\n";
         }
-#ifdef __ANDROID__
-        auto *env = static_cast<JNIEnv *>(SDL_AndroidGetJNIEnv());
-        auto activity = static_cast<jobject>(SDL_AndroidGetActivity());
-        if (!env || !activity) {
-            return;
-        }
-        jclass type = env->GetObjectClass(activity);
-        jmethodID method = env->GetMethodID(type, "connection", "(Ljava/lang/String;Ljava/lang/String;)V");
-        jstring jtitle = title.empty() ? nullptr : env->NewStringUTF(title.c_str());
-        jstring jtext = env->NewStringUTF(text.c_str());
-        if (method) {
-            env->CallVoidMethod(activity, method, jtitle, jtext);
-        }
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-        }
-        if (jtitle) {
-            env->DeleteLocalRef(jtitle);
-        }
-        env->DeleteLocalRef(jtext);
-        env->DeleteLocalRef(type);
-        env->DeleteLocalRef(activity);
-#endif
-    }
-
-#ifdef __ANDROID__
-    // The system's file picker (MattermActivity.pickDocument): its answer comes back through
-    // Java_..._nativeDocument into documents(), taken by takeDocuments() in tick().
-    static void pickDocument(int purpose, const std::string &name) {
-        auto *env = static_cast<JNIEnv *>(SDL_AndroidGetJNIEnv());
-        auto activity = static_cast<jobject>(SDL_AndroidGetActivity());
-        if (!env || !activity) {
-            return;
-        }
-        jclass type = env->GetObjectClass(activity);
-        jmethodID method = env->GetMethodID(type, "pickDocument", "(ILjava/lang/String;)V");
-        jstring text = env->NewStringUTF(name.c_str());
-        if (method) {
-            env->CallVoidMethod(activity, method, jint(purpose), text);
-        }
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-        }
-        env->DeleteLocalRef(text);
-        env->DeleteLocalRef(type);
-        env->DeleteLocalRef(activity);
-    }
-#endif
-
-    void pickToSend() {
-#ifdef __ANDROID__
-        pickDocument(kDocumentSend, {});
-#else
-        palette_.ask({"Send it", "send-path", "File to send (a path on this computer):"});
-        paletteOpen_ = true;
-        drawPalette();
-#endif
-    }
-    // A path typed on a computer without the system's file picker.
-    void sendLocalPath(const std::string &typed) {
-        std::string path = typed;
-        if (path.rfind("~/", 0) == 0 && std::getenv("HOME")) {
-            path = std::getenv("HOME") + path.substr(1);
-        }
-        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-        struct stat st {};
-        if (fd < 0 || ::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-            if (fd >= 0) {
-                ::close(fd);
-            }
-            note("Not a file here: " + typed);
-            return;
-        }
-        outgoing(fd, baseName(path), std::uint64_t(st.st_size));
-    }
-
-    void pickToSave(const std::string &remote) {
-#ifdef __ANDROID__
-        pendingFetch_ = remote;
-        pickDocument(kDocumentSave, baseName(remote));
-#else
-        // Without the picker: into the Downloads folder (or the app's data), never over a file.
-        std::string folder = std::getenv("XDG_DOWNLOAD_DIR") ? std::getenv("XDG_DOWNLOAD_DIR")
-                             : std::getenv("HOME")          ? std::string(std::getenv("HOME")) + "/Downloads"
-                                                            : data_;
-        std::error_code ignored;
-        std::filesystem::create_directories(folder, ignored);
-        const std::string name = baseName(remote);
-        std::string target = folder + "/" + name;
-        for (int i = 1; std::filesystem::exists(target) && i < 1000; ++i) {
-            target = folder + "/" + std::to_string(i) + "-" + name;
-        }
-        const int fd = ::open(target.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-        if (fd < 0) {
-            note("Cannot write " + target);
-            return;
-        }
-        fetchInto(remote, fd, target);
-#endif
-    }
-
-    // What the picker answered (Android), on the GUI thread.
-    void takeDocuments() {
-        for (auto &d : documents().take()) {
-            if (!d.fd) {
-                if (!d.name.empty()) {
-                    note("The file picker failed: " + d.name);
-                }
-                pendingFetch_.clear();
-                continue;
-            }
-            if (d.purpose == kDocumentSave && !pendingFetch_.empty()) {
-                fetchInto(pendingFetch_, d.fd.release(), d.name);
-                pendingFetch_.clear();
-            }
-            else if (d.purpose == kDocumentSend) {
-                struct stat st {};
-                const std::uint64_t size = d.size >= 0 ? std::uint64_t(d.size)
-                                           : ::fstat(d.fd.get(), &st) == 0 ? std::uint64_t(st.st_size)
-                                                                            : 0;
-                outgoing(d.fd.release(), d.name, size);
-            }
-            // Else unasked for: closed with d.
-        }
+        android::connection(title, text);
     }
 
     // A short note over the terminal (the smoke test also prints it).
@@ -1687,19 +1295,9 @@ private:
     std::string streamWhy_;
     std::vector<std::unique_ptr<mobile::ControlCall>> calls_;
     std::vector<Entry> terminals_;
-    // Files: the session, the folder listed in the palette, the file chosen to send.
-    std::unique_ptr<mobile::FileSession> files_;
-    std::string listedFolder_;
-    std::vector<std::string> listedPaths_;
-    posix::UniqueFd outgoingFd_;
-    std::string outgoingName_;
-    std::uint64_t outgoingSize_ = 0;
-    std::string replaceFolder_;
-    std::string pendingFetch_; // Waits for the picker to say where.
     bool smoking_ = false;
     std::string rememberedId_; // The terminal written into the resume file.
     std::string preferredId_; // The terminal to show first (the one shown when the app was ended).
-    Uint64 progressAt_ = 0;
     // The side menu, drawn as a terminal of its own over the left of the screen.
     mobile::SideMenu sideMenu_;
     bool menuOpen_ = false;
@@ -1710,6 +1308,30 @@ private:
     std::unique_ptr<VtParser> paletteParser_;
     std::unique_ptr<TerminalModel> menuModel_;
     std::unique_ptr<VtParser> menuParser_;
+    // Files to and from the computer (app/mobile/filetransfers.h), through this connection and
+    // this palette.
+    FileTransfers::Host transfersHost() {
+        FileTransfers::Host h;
+        h.openStream = [this] { return ssh_ && ssh_->connected() && tabs() ? ssh_->openStream() : -1; };
+        h.terminal = [this] { return currentId_; };
+        h.call = [this](std::unique_ptr<mobile::ControlCall> call) { calls_.push_back(std::move(call)); };
+        h.later = [this](std::function<void()> step) { later(std::move(step)); };
+        h.note = [this](const std::string &text) { note(text); };
+        h.show = [this](std::vector<mobile::Palette::Item> items, const std::string &title) {
+            palette_.open(std::move(items), title);
+            paletteOpen_ = true;
+            menuOpen_ = false;
+            drawPalette();
+        };
+        h.ask = [this](const mobile::Palette::Item &question) {
+            palette_.ask(question);
+            paletteOpen_ = true;
+            drawPalette();
+        };
+        h.downloads = data_;
+        return h;
+    }
+    FileTransfers transfers_{transfersHost()};
 };
 
 } // namespace
@@ -1824,21 +1446,3 @@ int main(int argc, char **argv) {
         return 1;
     }
 }
-
-#ifdef __ANDROID__
-// MattermActivity.nativeDocument: the file picker's answer (android/java/.../MattermActivity.java).
-extern "C" JNIEXPORT void JNICALL Java_se_laserskold_matterm_MattermActivity_nativeDocument(
-    JNIEnv *env, jclass, jint purpose, jint fd, jstring name, jlong size) {
-    Document d;
-    d.purpose = int(purpose);
-    d.fd.reset(int(fd));
-    d.size = (long long)size;
-    if (name) {
-        if (const char *text = env->GetStringUTFChars(name, nullptr)) {
-            d.name = text;
-            env->ReleaseStringUTFChars(name, text);
-        }
-    }
-    documents().add(std::move(d));
-}
-#endif
