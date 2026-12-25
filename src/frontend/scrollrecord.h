@@ -10,6 +10,9 @@
 //                                           units), SDL's touch device and finger ids, SDL's y
 //                                           (0..1) and the window height it was multiplied by
 //   ["W", t, w, h]                          the window's size changed
+//   ["A", t, action, pointers, id, y, rawY, viewHeight, viewTop, history, tool, source]
+//                                           Android's own MotionEvent, before SDL (getY, getRawY,
+//                                           the view's height and place on the screen)
 //   ["S", t, source, rows]                  scrolled: "drag" or "fling", by rows (+: towards older)
 //   ["V", t, target, shown, px, first]      a frame: the viewport's target and shown offsets (rows
 //                                           from the bottom), the pixel offset drawn, the first row
@@ -18,7 +21,9 @@
 #include <cmath>
 #include <cstdio>
 #include <deque>
+#include <mutex>
 #include <string>
+#include <vector>
 
 namespace frontend {
 
@@ -63,8 +68,27 @@ public:
             add("[\"S\"," + number(t) + ",\"" + source + "\"," + number(rows) + "]");
         }
     }
+    // A row from another thread (Android's UI thread: the "A" rows), taken in at the next frame.
+    static void fromElsewhere(std::string row) {
+        auto &q = elsewhere();
+        std::lock_guard lock(q.mutex);
+        if (q.rows.size() < kMaxRows) {
+            q.rows.push_back(std::move(row));
+        }
+    }
+
     // Only frames that differ from the one before are kept.
     void frame(double t, double target, double shown, double px, std::size_t first) {
+        {
+            auto &q = elsewhere();
+            std::lock_guard lock(q.mutex);
+            for (auto &row : q.rows) {
+                if (on_) {
+                    add(std::move(row));
+                }
+            }
+            q.rows.clear();
+        }
         if (!on_) {
             return;
         }
@@ -108,6 +132,15 @@ private:
         if (rows_.size() > kMaxRows) {
             rows_.pop_front();
         }
+    }
+
+    struct Elsewhere {
+        std::mutex mutex;
+        std::vector<std::string> rows;
+    };
+    static Elsewhere &elsewhere() {
+        static Elsewhere e;
+        return e;
     }
 
     bool on_ = false;

@@ -449,6 +449,7 @@ if(BUILD_TESTING)
     add_executable(touchfilter_test touchfilter_test.cpp)
     target_link_libraries(touchfilter_test PRIVATE mls_unit_test_main)
     target_include_directories(touchfilter_test PRIVATE ${PROJECT_SOURCE_DIR}/src/frontend)
+    target_compile_definitions(touchfilter_test PRIVATE MATTERM_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
     add_test(NAME touch_filter COMMAND touchfilter_test)
 
     add_executable(punycode_test punycode_test.cpp)

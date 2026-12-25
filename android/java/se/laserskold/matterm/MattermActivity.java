@@ -21,6 +21,17 @@ public class MattermActivity extends SDLActivity {
         return new String[] {"SDL2", "ssh", "main"};
     }
 
+    // SDL's surface with the scroll record's view of the fingers (MattermSurface).
+    @Override
+    protected org.libsdl.app.SDLSurface createSDLSurface(android.content.Context context) {
+        return new MattermSurface(context);
+    }
+
+    // Called from C++ when a scroll record starts or stops.
+    public static void recordTouches(boolean on) {
+        MattermSurface.recording = on;
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);

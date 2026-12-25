@@ -16,4 +16,7 @@ void pickDocument(int purpose, const std::string &name);
 // title removes it.
 void connection(const std::string &title, const std::string &text);
 
+// While a scroll record is made: Android's own finger events go into it too (MattermSurface).
+void recordTouches(bool on);
+
 } // namespace android

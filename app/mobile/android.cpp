@@ -1,6 +1,10 @@
 #include "android.h"
 
+#include <cstdio>
+
 #ifdef __ANDROID__
+#include "scrollrecord.h"
+
 #include <SDL.h>
 #include <jni.h>
 #endif
@@ -64,9 +68,39 @@ void connection(const std::string &title, const std::string &text) {
         call(t.get(), x.get());
     });
 }
+void recordTouches(bool on) {
+    auto *env = static_cast<JNIEnv *>(SDL_AndroidGetJNIEnv());
+    auto activity = static_cast<jobject>(SDL_AndroidGetActivity());
+    if (!env || !activity) {
+        return;
+    }
+    jclass type = env->GetObjectClass(activity);
+    if (jmethodID method = env->GetStaticMethodID(type, "recordTouches", "(Z)V")) {
+        env->CallStaticVoidMethod(type, method, jboolean(on));
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    env->DeleteLocalRef(type);
+    env->DeleteLocalRef(activity);
+}
 #else
+void recordTouches(bool) {}
 void pickDocument(int, const std::string &) {}
 void connection(const std::string &, const std::string &) {}
 #endif
 
 } // namespace android
+
+#ifdef __ANDROID__
+// MattermSurface.nativeTouchSample (android/java/.../MattermSurface.java), on Android's UI thread.
+extern "C" JNIEXPORT void JNICALL Java_se_laserskold_matterm_MattermSurface_nativeTouchSample(
+    JNIEnv *, jclass, jint action, jint pointers, jint id, jfloat y, jfloat rawY, jint viewHeight, jint viewTop,
+    jint history, jint tool, jint source) {
+    char row[256];
+    std::snprintf(row, sizeof row, "[\"A\",%.3f,%d,%d,%d,%.3f,%.3f,%d,%d,%d,%d,%d]", double(SDL_GetTicks64()) / 1000,
+                  int(action), int(pointers), int(id), double(y), double(rawY), int(viewHeight), int(viewTop),
+                  int(history), int(tool), int(source));
+    frontend::ScrollRecord::fromElsewhere(row);
+}
+#endif

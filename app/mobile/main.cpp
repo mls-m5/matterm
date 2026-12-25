@@ -1034,10 +1034,12 @@ private:
         }
         else if (id == "record-start") {
             screen_->recordScroll(true);
+            android::recordTouches(true);
             note("Recording scrolling: scroll, then Copy the scroll record in the palette");
         }
         else if (id == "record-copy") {
             screen_->recordScroll(false);
+            android::recordTouches(false);
             screen_->copyScrollRecord();
         }
         else if (id == "select-all") {
