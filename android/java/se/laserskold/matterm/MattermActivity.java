@@ -10,6 +10,7 @@ import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import android.view.WindowInsets;
+import android.webkit.MimeTypeMap;
 
 import org.libsdl.app.SDLActivity;
 
@@ -50,7 +51,9 @@ public class MattermActivity extends SDLActivity {
         runOnUiThread(() -> {
             Intent intent = new Intent(purpose == SEND ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType(purpose == SEND ? "*/*" : "application/octet-stream");
+            // Saving: the type that goes with the name's extension, so that a name taken already
+            // becomes "notes (1).txt", not "notes.txt (1)".
+            intent.setType(purpose == SEND ? "*/*" : typeOf(name));
             if (purpose == SAVE) {
                 intent.putExtra(Intent.EXTRA_TITLE, name);
             }
@@ -60,6 +63,18 @@ public class MattermActivity extends SDLActivity {
                 nativeDocument(purpose, -1, "no file picker: " + e.getMessage(), -1);
             }
         });
+    }
+
+    private static String typeOf(String name) {
+        int dot = name == null ? -1 : name.lastIndexOf('.');
+        if (dot > 0 && dot < name.length() - 1) {
+            String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(
+                name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT));
+            if (type != null) {
+                return type;
+            }
+        }
+        return "application/octet-stream";
     }
 
     @Override

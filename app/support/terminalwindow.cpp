@@ -50,8 +50,11 @@ struct SdlRuntime {
 
 int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &host) {
     if (config.touchUi) {
-        // Fingers are gestures (below); SDL must not also fake a mouse.
+        // Fingers are gestures (below); SDL must not also fake a mouse, nor fingers from a mouse
+        // (on Android those came as finger 0 too, in other coordinates, and made a slow scroll
+        // jump back and forth).
         SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+        SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
     }
     SdlRuntime runtime;
     int fontSize = config.fontSize;
@@ -418,6 +421,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
     screen.zoomNow = zoom;
     Fling fling; // A scroll thrown with the finger goes on after it lifts.
     ScrollRecord scrollRecord; // For a bug report: what touch scrolling did.
+    SDL_TouchID touchDevice = 0; // The device the fingers being followed are on.
     double touchAt = 0; // When the finger event being handled happened (its own time, seconds).
     const auto seconds = [] { return double(SDL_GetTicks64()) / 1000; };
     const auto send = [&](const std::string &bytes) {
@@ -753,6 +757,18 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         // The event's own time: Android delivers several moves at once, and their handling time
         // would make a slow drag look like a fast throw.
         touchAt = event.tfinger.timestamp ? double(event.tfinger.timestamp) / 1000 : seconds();
+        scrollRecord.finger(touchAt, event.type == SDL_FINGERDOWN ? 'd' : event.type == SDL_FINGERMOTION ? 'm' : 'u', y,
+                            event.tfinger.touchId, id);
+        // Fingers of one touch device at a time, and none that SDL made up from a mouse.
+        if (event.tfinger.touchId == SDL_MOUSE_TOUCHID) {
+            return true;
+        }
+        if (event.type == SDL_FINGERDOWN && !touch.active()) {
+            touchDevice = event.tfinger.touchId;
+        }
+        else if (touch.active() && event.tfinger.touchId != touchDevice) {
+            return true;
+        }
         const auto area = areas();
         int drawableWidth = 0, drawableHeight = 0;
         SDL_GetRendererOutputSize(
@@ -904,7 +920,6 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         if (event.type == SDL_FINGERDOWN) {
             fling.stop(); // A touch catches a thrown scroll.
         }
-        scrollRecord.finger(touchAt, event.type == SDL_FINGERDOWN ? 'd' : event.type == SDL_FINGERMOTION ? 'm' : 'u', y);
         const bool lastFinger = event.type == SDL_FINGERUP && touch.active();
         applyTouch(event.type == SDL_FINGERDOWN ? touch.down(int(id), x, y, now)
                    : event.type == SDL_FINGERMOTION
