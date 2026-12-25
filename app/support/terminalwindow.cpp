@@ -556,24 +556,28 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         const auto area = areas().terminal;
         const int cw = backend.cellWidth(), ch = backend.cellHeight();
         const auto top = model.firstRetainedRow() + model.viewport().firstRow();
+        // The text is drawn moved by the scroll's part of a row (whole pixels, as SdlBackend
+        // rounds it): the handles and buttons with it, so that they glide along.
+        const int scroll = int(std::lround(model.viewport().pixelOffset(ch)));
         const auto onScreen = [&](std::size_t row) -> std::optional<int> {
-            if (row < top || row - top >= model.rows()) {
+            if (row < top || row - top >= model.viewport().rowCount()) {
                 return std::nullopt;
             }
             return int(row - top);
         };
+        const auto rowTop = [&](int row) { return area.y + row * ch + scroll; };
         SelectionGeometry g;
         const auto startRow = onScreen(first.row), endRow = onScreen(last.row);
         if (startRow) {
-            g.start = {area.x + int(first.column) * cw - ch / 2, area.y + (*startRow + 1) * ch, ch, ch};
+            g.start = {area.x + int(first.column) * cw - ch / 2, rowTop(*startRow + 1), ch, ch};
         }
         if (endRow) {
-            g.end = {area.x + int(last.column + 1) * cw - ch / 2, area.y + (*endRow + 1) * ch, ch, ch};
+            g.end = {area.x + int(last.column + 1) * cw - ch / 2, rowTop(*endRow + 1), ch, ch};
         }
         const int w = int(actionText.size()) * cw, h = 2 * ch;
-        int y = startRow ? area.y + *startRow * ch - h - ch / 2 : area.y;
+        int y = startRow ? rowTop(*startRow) - h - ch / 2 : area.y;
         if (y < area.y) {
-            y = endRow ? std::min(area.y + area.h - h, area.y + (*endRow + 2) * ch + ch / 2) : area.y;
+            y = endRow ? std::min(area.y + area.h - h, rowTop(*endRow + 2) + ch / 2) : area.y;
         }
         const int x = std::clamp(area.x + int(first.column) * cw, area.x, std::max(area.x, area.x + area.w - w));
         g.bar = {x, y, w, h};
