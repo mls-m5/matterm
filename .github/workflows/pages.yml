@@ -66,6 +66,7 @@ jobs:
           cp pages/demo.html pages/index.html
           cp assets/fonts/OFL.txt pages/OFL.txt
           touch pages/.nojekyll
+          mkdir -p pages/.well-known && cp tdmrep.json pages/.well-known/tdmrep.json # TDM-RESERVATION.md
           ls -l pages
 
       - name: Add the F-Droid repository (when a release made one)

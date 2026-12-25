@@ -181,3 +181,6 @@ matterm is free software under the GNU General Public License, version 3 (LICENS
 on keeps its own license: SDL2 and SDL2_ttf (zlib), FreeType (FTL), libssh (LGPL-2.1, a library of
 its own in the Android app), mbedTLS (Apache-2.0), libpng (libpng), JetBrains Mono and the Noto
 symbol fonts (OFL-1.1). The release version is in VERSION.
+
+Beside the license, text and data mining (such as training AI models) is reserved under EU law:
+TDM-RESERVATION.md and tdmrep.json. It does not change the license.
