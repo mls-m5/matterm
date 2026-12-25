@@ -313,6 +313,25 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
                 noteNow(text);
             }
         }
+        std::function<void()> selectAllNow, copyAllNow;
+        void selectAll() override {
+            if (selectAllNow) {
+                selectAllNow();
+            }
+        }
+        void copyAll() override {
+            if (copyAllNow) {
+                copyAllNow();
+            }
+        }
+        void scrollTo(int end) override {
+            if (end < 0) {
+                terminal.scrollToOldest();
+            }
+            else {
+                terminal.followTail();
+            }
+        }
         std::function<void(int)> zoomNow;
         void zoom(int steps) override {
             if (zoomNow) {
@@ -539,6 +558,21 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         else if (index == 3) {
             selection = Selection::all(model);
         }
+    };
+    screen.selectAllNow = [&] {
+        selection = Selection::all(model);
+        touchSelecting = true;
+    };
+    screen.copyAllNow = [&] {
+        if (const auto text = Selection::all(model).text(model)) {
+            note = SDL_SetClipboardText(text->c_str()) == 0
+                       ? std::string(" Copied all ")
+                       : " Could not copy: " + std::string(SDL_GetError()).substr(0, 40) + " ";
+        }
+        else {
+            note = " Too much to copy ";
+        }
+        noteUntil = SDL_GetTicks64() + 1500;
     };
     screen.noteNow = [&](const std::string &text) {
         note = " " + text.substr(0, 60) + " ";

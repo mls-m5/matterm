@@ -4,6 +4,8 @@
 #include "computers.h"
 #include "launcher.h"
 #include "palette.h"
+
+#include <cctype>
 #include "remotescript.h"
 #include "sidemenu.h"
 
@@ -438,9 +440,29 @@ TEST_CASE("The palette finds commands by every typed word, Enter chooses the hig
     EXPECT_EQ(palette.matches().size(), std::size_t(4));
     palette.key("sh bu");
     EXPECT_EQ(palette.matches().size(), std::size_t(1));
-    EXPECT(palette.drawing(40, 6).find("Show build") != std::string::npos);
+    const auto drawn = palette.drawing(40, 6);
+    std::string plain; // Without the escapes that mark the typed letters.
+    for (std::size_t i = 0; i < drawn.size(); ++i) {
+        if (drawn[i] == '\x1b') {
+            while (++i < drawn.size() && !std::isalpha(static_cast<unsigned char>(drawn[i])) ) {
+            }
+            continue;
+        }
+        plain += drawn[i];
+    }
+    EXPECT(plain.find("Show build") != std::string::npos);
+    EXPECT(drawn.find("\x1b[1;4mS") != std::string::npos); // The typed letters stand out.
     const auto chosen = palette.key("\r");
     EXPECT(chosen && *chosen == "switch:b");
+}
+
+TEST_CASE("The palette searches as the desktop's does: letters in order, the best match first") {
+    Palette palette;
+    palette.open({{"Larger text", "larger"}, {"Scroll to the newest output", "newest"}, {"New terminal", "new"}});
+    palette.key("nt");
+    const auto found = palette.matches();
+    EXPECT(!found.empty());
+    EXPECT_EQ(found.front()->id, std::string("new")); // Both word starts: before "...newest output".
 }
 
 TEST_CASE("Arrows move the highlight; Backspace widens the search; a tap chooses its row") {

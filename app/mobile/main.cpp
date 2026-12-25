@@ -876,12 +876,26 @@ private:
                 }
             }
             items.push_back({"New terminal", "new"});
+            if (sideMenu_.content().terminals.size() > 1) {
+                items.push_back({"Next terminal", "next"});
+                items.push_back({"Previous terminal", "previous"});
+            }
             if (!currentId_.empty()) {
                 items.push_back({"Rename this terminal", "rename", "New name:", sideMenu_.content().currentName});
                 items.push_back({"End this terminal", "end", "Type yes to end it:"});
             }
         }
-        items.push_back({"Paste", "paste"});
+        if (state_ != State::Menu) {
+            items.push_back({"Paste", "paste"});
+            items.push_back({"Select all text", "select-all"});
+            items.push_back({"Copy all text", "copy-all"});
+            items.push_back({"Scroll to the oldest line", "oldest"});
+            items.push_back({"Scroll to the newest output", "newest"});
+        }
+        if (!publicKey_.empty()) {
+            items.push_back({"Copy this phone's public key", "copy-key"});
+        }
+        items.push_back({"About matterm", "about"});
         items.push_back({"Larger text", "larger"});
         items.push_back({"Smaller text", "smaller"});
         items.push_back({"Side menu", "menu"});
@@ -933,6 +947,42 @@ private:
         }
         else if (id == "paste") {
             screen_->paste();
+        }
+        else if (id == "next" || id == "previous") {
+            const auto &list = sideMenu_.content().terminals;
+            for (std::size_t i = 0; i < list.size(); ++i) {
+                if (list[i].id == currentId_) {
+                    const auto &to = list[(i + (id == "next" ? 1 : list.size() - 1)) % list.size()];
+                    std::uint64_t end = 0;
+                    for (const auto &e : terminals_) {
+                        if (e.id == to.id) {
+                            end = e.outputEnd;
+                        }
+                    }
+                    openTerminal(to.id, 0, end);
+                    break;
+                }
+            }
+        }
+        else if (id == "select-all") {
+            screen_->selectAll();
+        }
+        else if (id == "copy-all") {
+            screen_->copyAll();
+        }
+        else if (id == "oldest" || id == "newest") {
+            screen_->scrollTo(id == "oldest" ? -1 : 1);
+        }
+        else if (id == "copy-key") {
+            screen_->note(SDL_SetClipboardText(publicKey_.c_str()) == 0 ? "This phone's key copied"
+                                                                        : "Could not copy: " + std::string(SDL_GetError()));
+        }
+        else if (id == "about") {
+#ifdef MATTERM_RELEASE
+            screen_->note("matterm " MATTERM_RELEASE ", GPL-3.0, github.com/mls-m5/matterm");
+#else
+            screen_->note("matterm (a development build), GPL-3.0, github.com/mls-m5/matterm");
+#endif
         }
         else if (id == "larger" || id == "smaller") {
             screen_->zoom(id == "larger" ? 1 : -1);

@@ -46,6 +46,12 @@ public:
     virtual void zoom(int steps) = 0;
     // A short note over the terminal for a moment ("Copied").
     virtual void note(const std::string &text) = 0;
+    // Selects all the text (screen and history), with the handles and Copy, as the selection's All.
+    virtual void selectAll() {}
+    // Copies all the text to the clipboard, saying whether it worked.
+    virtual void copyAll() {}
+    // Scrolls to the oldest line (-1) or back to the newest output (+1).
+    virtual void scrollTo(int end) { (void)end; }
 };
 
 class TerminalWindowHost {
