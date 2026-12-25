@@ -1,6 +1,7 @@
 // The daemon of "another computer" (here: another socket) reached through SshTunnel, with a fake ssh
 // (test/fakessh.py) that relays Unix sockets like `ssh -L local:remote` does. The real matterm-daemon runs
 // behind it, started by `matterm-daemon --ensure --print-socket` exactly as the tunnel does over ssh.
+#include "tempdir.h"
 #include "daemonclient.h"
 #include "daemoninstall.h"
 #include "daemonlink.h"
@@ -60,19 +61,6 @@ std::string daemonBinary() {
     return other && *other ? other : MATTERM_DAEMON_BIN;
 }
 
-struct TempDir {
-    std::string path;
-    TempDir() {
-        char pattern[] = "/tmp/matterm-ssh-test-XXXXXX";
-        path = ::mkdtemp(pattern);
-    }
-    ~TempDir() {
-        const std::string command = "rm -rf '" + path + "'";
-        // NOLINTNEXTLINE(cert-env33-c): cleanup of our own directory
-        [[maybe_unused]] const int rc = std::system(command.c_str());
-    }
-};
-
 bool until(const std::function<bool()> &condition, int timeoutMs = 20000) {
     const auto end = std::chrono::steady_clock::now() + milliseconds(timeoutMs);
     while (std::chrono::steady_clock::now() < end) {
@@ -105,7 +93,7 @@ std::string fileText(const std::string &path) {
 
 // The environment the fake ssh reads; one per test, undone by the destructor.
 struct Fake {
-    TempDir dir;
+    TempDir dir{"matterm-ssh-test"};
     std::string log = dir.path + "/ssh.log";
     Fake() {
         ::setenv("FAKE_SSH_LOG", log.c_str(), 1);

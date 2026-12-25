@@ -1,5 +1,6 @@
 // Against a real matterm-daemon in a temporary directory: start it, ask it,
 // attach a terminal, leave and come back, stop it.
+#include "tempdir.h"
 #include "daemonclient.h"
 #include "daemonlink.h"
 #include "mls-unit-test/unittest.h"
@@ -17,18 +18,6 @@ protocol::Time clockNow() {
     return std::chrono::duration_cast<protocol::Time>(
         std::chrono::steady_clock::now().time_since_epoch());
 }
-
-struct TempDir {
-    std::string path;
-    TempDir() {
-        char pattern[] = "/tmp/matterm-daemon-test-XXXXXX";
-        path = ::mkdtemp(pattern);
-    }
-    ~TempDir() {
-        std::string command = "rm -rf '" + path + "'";
-        [[maybe_unused]] const int rc = std::system(command.c_str());
-    }
-};
 
 bool until(const std::function<bool()> &condition, int timeoutMs = 5000) {
     const auto end = std::chrono::steady_clock::now() + milliseconds(timeoutMs);
@@ -79,7 +68,7 @@ TEST_SUIT_BEGIN(DaemonClient)
 TEST_CASE("Start the daemon, run a terminal in it, leave, come back, stop it") {
     ::setenv("SHELL", "/bin/sh", 1);
     ::setenv("PS1", "$ ", 1);
-    TempDir dir;
+    TempDir dir("matterm-daemon-test");
     const std::string socket = dir.path + "/d.sock";
     EXPECT(!daemonRunning(socket));
     EXPECT_EQ(ensureDaemon(socket, MATTERM_DAEMON_BIN), "");
@@ -156,7 +145,7 @@ TEST_CASE("Start the daemon, run a terminal in it, leave, come back, stop it") {
 
 TEST_CASE("Marking a terminal shared shows in the daemon's list, and back") {
     ::setenv("SHELL", "/bin/sh", 1);
-    TempDir dir;
+    TempDir dir("matterm-daemon-test");
     const std::string socket = dir.path + "/d.sock";
     EXPECT_EQ(ensureDaemon(socket, MATTERM_DAEMON_BIN), "");
     auto view = makeView();
@@ -198,7 +187,7 @@ TEST_CASE("Marking a terminal shared shows in the daemon's list, and back") {
 
 TEST_CASE("A terminal can be created in a folder and asked what it runs") {
     ::setenv("SHELL", "/bin/sh", 1);
-    TempDir dir;
+    TempDir dir("matterm-daemon-test");
     const std::string socket = dir.path + "/d.sock";
     EXPECT_EQ(ensureDaemon(socket, MATTERM_DAEMON_BIN), "");
     std::string error;
@@ -233,7 +222,7 @@ TEST_CASE("A terminal can be created in a folder and asked what it runs") {
 }
 
 TEST_CASE("No daemon: asking says so") {
-    TempDir dir;
+    TempDir dir("matterm-daemon-test");
     std::string error;
     EXPECT(!askDaemon(dir.path + "/none.sock", mtd::GetStatus{}, error)
                 .has_value());

@@ -1,3 +1,4 @@
+#include "tempdir.h"
 #include "config.h"
 #include "mls-unit-test/unittest.h"
 #include <fstream>
@@ -22,20 +23,11 @@ std::string errorOf(const std::string &text) {
 bool contains(const std::string &text, const std::string &part) {
     return text.find(part) != std::string::npos;
 }
-struct TempDir {
-    std::string path;
-    TempDir() {
-        char pattern[] = "/tmp/matterm-config-XXXXXX";
-        path = ::mkdtemp(pattern) ? pattern : "";
-    }
-    ~TempDir() {
-        std::string command = "rm -rf '" + path + "'";
-        if (!path.empty() && ::system(command.c_str()) != 0) { // NOLINT(cert-env33-c): test helper, fixed command
-        }
-    }
-    std::string write(const std::string &name,
-                      const std::string &content,
-                      mode_t mode = 0600) const {
+// With files written as the config reader finds them (their mode too).
+struct ConfigDir : TempDir {
+    ConfigDir()
+        : TempDir("matterm-config") {}
+    std::string write(const std::string &name, const std::string &content, mode_t mode = 0600) const {
         const auto file = path + "/" + name;
         std::ofstream(file) << content;
         ::chmod(file.c_str(), mode);
@@ -377,7 +369,7 @@ TEST_CASE("The documented example files load") {
     EXPECT_EQ(pub.credentialsPath, "/etc/matterm/credentials");
 }
 TEST_CASE("Config files must be private regular files") {
-    TempDir dir;
+    ConfigDir dir;
     EXPECT(!dir.path.empty());
     Settings settings;
     const auto good = dir.write("good.json", R"({"port": 4000})");
@@ -471,7 +463,7 @@ TEST_CASE("Default paths follow XDG, then HOME, and only absolute values") {
     EXPECT_EQ(defaultConfigDirectory(env(nullptr, nullptr)), "");
 }
 TEST_CASE("Precedence: defaults, then the file, then the flags") {
-    TempDir dir;
+    ConfigDir dir;
     const auto home = dir.path + "/home";
     const auto config = home + "/matterm";
     ::mkdir(home.c_str(), 0700);

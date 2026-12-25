@@ -9,18 +9,6 @@
 namespace {
 namespace fs = std::filesystem;
 
-int connectTo(const std::string &path) {
-    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    sockaddr_un a{};
-    a.sun_family = AF_UNIX;
-    std::strncpy(a.sun_path, path.c_str(), sizeof a.sun_path - 1);
-    if (::connect(fd, reinterpret_cast<sockaddr *>(&a), sizeof a) != 0) {
-        ::close(fd);
-        return -1;
-    }
-    return fd;
-}
-
 // Polls until `done` or the patience runs out.
 template <class F>
 bool until(mobile::FileSession &session, F done) {
@@ -60,7 +48,7 @@ TEST_CASE("Lists a folder, fetches a large file in pieces, sends one back, refus
     fs::create_directories(folder / "src");
     const std::string big = pattern(100000);
     std::ofstream(folder / "src" / "big.bin", std::ios::binary) << big;
-    mobile::FileSession session(connectTo(r.path));
+    mobile::FileSession session(connectUnix(r.path));
 
     std::optional<mobile::FileSession::Listing> listing;
     std::string error = "unset";
@@ -138,7 +126,7 @@ TEST_CASE("Lists a folder, fetches a large file in pieces, sends one back, refus
 TEST_CASE("A missing file is said, and the next operation still works") {
     Running r;
     EXPECT(r.started);
-    mobile::FileSession session(connectTo(r.path));
+    mobile::FileSession session(connectUnix(r.path));
     std::string error = "unset";
     const fs::path out = fs::path(r.dir) / "out";
     session.download(r.dir + "/no-such-file", ::open(out.c_str(), O_WRONLY | O_CREAT, 0600), {},

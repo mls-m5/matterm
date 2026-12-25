@@ -1,3 +1,4 @@
+#include "tempdir.h"
 #include "mls-unit-test/unittest.h"
 #include "procinfo.h"
 #include "sessionfiles.h"
@@ -12,17 +13,6 @@
 using namespace frontend;
 
 namespace {
-struct TempDir {
-    std::string path;
-    TempDir() {
-        char t[] = "/tmp/matterm-sessions-XXXXXX";
-        path = ::mkdtemp(t);
-    }
-    ~TempDir() {
-        std::error_code ignored;
-        std::filesystem::remove_all(path, ignored);
-    }
-};
 SessionSnapshot make(const std::string &name, std::int64_t saved, const std::string &cmd = "vim") {
     SessionSnapshot s;
     s.name = name;

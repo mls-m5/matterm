@@ -25,19 +25,24 @@ using namespace std::chrono_literals;
 // whole suite on a loaded machine; a success never waits for it, only a failure does.
 constexpr int kPatience = 20000;
 
+// A connected stream to the Unix socket at `path`, or -1.
+inline int connectUnix(const std::string &path) {
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_un a{};
+    a.sun_family = AF_UNIX;
+    std::strncpy(a.sun_path, path.c_str(), sizeof a.sun_path - 1);
+    if (fd >= 0 && ::connect(fd, reinterpret_cast<sockaddr *>(&a), sizeof a) != 0) {
+        ::close(fd);
+        return -1;
+    }
+    return fd;
+}
+
 // A blocking test client speaking the daemon framing.
 class DaemonClient {
 public:
-    explicit DaemonClient(const std::string &path) {
-        fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
-        sockaddr_un a{};
-        a.sun_family = AF_UNIX;
-        std::strncpy(a.sun_path, path.c_str(), sizeof a.sun_path - 1);
-        if (::connect(fd_, reinterpret_cast<sockaddr *>(&a), sizeof a) != 0) {
-            ::close(fd_);
-            fd_ = -1;
-        }
-    }
+    explicit DaemonClient(const std::string &path)
+        : fd_(connectUnix(path)) {}
     ~DaemonClient() { close(); }
     void close() {
         if (fd_ >= 0) ::close(fd_);
