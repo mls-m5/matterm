@@ -15,6 +15,10 @@
 #   --unsigned         no signature (F-Droid signs): BUILD/matterm-unsigned.apk
 #   --keystore FILE    sign with this keystore (MATTERM_KEYSTORE_PASSWORD, MATTERM_KEY_ALIAS;
 #                      default: ~/.android/debug.keystore, made when missing)
+#   --real-package     a build signed with the debug key is "matterm dev"
+#                      (io.github.mls_m5.matterm.dev), so that it lives beside the real app with
+#                      data of its own; this gives it the real package instead. --unsigned and
+#                      --keystore builds always have the real one.
 # Needs: ANDROID_HOME (or ~/Android/Sdk) with platforms;android-35, build-tools;35.0.0 and an
 # NDK (ANDROID_NDK_HOME, else the newest in $ANDROID_HOME/ndk); a JDK 17 (javac, keytool);
 # cmake; python3; the submodules in lib/android; for --crypto openssl also perl, make and curl.
@@ -28,6 +32,7 @@ crypto=mbedtls
 bundle_from=
 bundle=build
 signing=debug
+real_package=no
 keystore=$HOME/.android/debug.keystore
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -39,7 +44,8 @@ while [ $# -gt 0 ]; do
         --no-bundle) bundle=none; shift ;;
         --unsigned) signing=none; shift ;;
         --keystore) keystore=${2:?--keystore needs a file}; signing=release; shift 2 ;;
-        -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+        --real-package) real_package=yes; shift ;;
+        -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1 (try --help)" >&2; exit 2 ;;
     esac
 done
@@ -201,9 +207,17 @@ for density in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
     python3 -I "$root/tools/icon/matterm-icon.py" foreground $(( ${density#*:} * 9 / 4 )) \
         "$stage/res/mipmap-${density%:*}/ic_launcher_foreground.png"
 done
+# A development build lives beside the real app: its own package (and so its own data, computers
+# and key) and its own name under the icon. The Java classes keep their package (JNI names them).
+package=io.github.mls_m5.matterm
+if [ "$signing" = debug ] && [ "$real_package" = no ]; then
+    package=$package.dev
+    sed -i 's|<string name="app_name">matterm</string>|<string name="app_name">matterm dev</string>|' \
+        "$stage/res/values/strings.xml"
+fi
 "$tools/aapt2" compile --dir "$stage/res" -o "$stage/res.zip"
 "$tools/aapt2" link -o "$stage/unsigned.apk" -I "$platform" \
-    --manifest "$root/android/AndroidManifest.xml" \
+    --manifest "$root/android/AndroidManifest.xml" --rename-manifest-package "$package" \
     --min-sdk-version $min_sdk --target-sdk-version $target_sdk \
     --version-code "$version_code" --version-name "$version_name" \
     -A "$stage/assets" "$stage/res.zip"
@@ -241,4 +255,4 @@ release)
         --ks-key-alias "${MATTERM_KEY_ALIAS:-matterm}" --out "$build/matterm.apk" "$stage/aligned.apk"
     ;;
 esac
-echo "$build/matterm.apk ($version_name, $(du -h "$build/matterm.apk" | cut -f1); install: adb install -r $build/matterm.apk)"
+echo "$build/matterm.apk ($package $version_name, $(du -h "$build/matterm.apk" | cut -f1); install: adb install -r $build/matterm.apk)"

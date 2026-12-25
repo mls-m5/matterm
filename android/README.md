@@ -124,6 +124,12 @@ no Android Studio):
 - aapt2 for the manifest, the icon and the assets (the font, the licenses, the programs to install);
 - zipalign and apksigner.
 
+A build signed with the debug key (the default) is **matterm dev**, package
+`io.github.mls_m5.matterm.dev`: it lives beside the real app (`io.github.mls_m5.matterm`, what
+`--keystore` and `--unsigned` build, F-Droid's), with its own computers, key and known hosts, so that
+trying a new build never touches the app in daily use. `--real-package` gives a debug build the real
+package (it then replaces a real app only if that one was signed with the same debug key).
+
 Only `--crypto openssl` downloads a source (OpenSSL, checked against its SHA-256).
 
 It needs:
@@ -170,7 +176,7 @@ connected; `adb` is in the SDK's platform-tools, or `apt install adb`):
 
 ```sh
 adb logcat -c                                         # empty the log
-adb shell am start -n io.github.mls_m5.matterm/.MattermActivity
+adb shell am start -n io.github.mls_m5.matterm.dev/io.github.mls_m5.matterm.MattermActivity  # matterm dev
 sleep 5
 adb logcat -d > crash.txt                             # the log since
 grep -nE "AndroidRuntime|DEBUG|libc|SDL|matterm" crash.txt
