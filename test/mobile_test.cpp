@@ -81,27 +81,40 @@ TEST_CASE("shellQuote survives sh, quotes and all") {
 }
 
 TEST_CASE("The probe's answer is its last line") {
-    auto p = parseProbe("Welcome to the box\nmatmux /home/me/.local/share/matterm/bin/matmux\n");
-    EXPECT(p && p->matmux == "/home/me/.local/share/matterm/bin/matmux");
-    p = parseProbe("none Linux x86_64\r\n");
-    EXPECT(p && p->matmux.empty() && p->system == "Linux x86_64" && bundleRuns(*p));
-    p = parseProbe("none Linux aarch64");
-    EXPECT(p && !bundleRuns(*p));
+    auto p = parseProbe("Welcome to the box\nprobe\tLinux x86_64\t/home/me/.local/share/matterm/bin/matmux\town\t"
+                        "matterm-daemon 1.3.7+abc\n");
+    EXPECT(p && p->matmux == "/home/me/.local/share/matterm/bin/matmux" && p->ownDaemon &&
+           p->daemonVersion == "matterm-daemon 1.3.7+abc" && bundleRuns(*p));
+    p = parseProbe("probe\tLinux x86_64\t\t\t\r\n");
+    EXPECT(p && p->matmux.empty() && p->system == "Linux x86_64" && !p->ownDaemon && p->daemonVersion.empty());
+    p = parseProbe("probe\tLinux aarch64\t/usr/bin/matmux\tother\tmatterm-daemon 1.3.8");
+    EXPECT(p && !bundleRuns(*p) && !p->ownDaemon);
     EXPECT(!parseProbe("sh: syntax error"));
+    EXPECT(!parseProbe("probe\tLinux x86_64"));
+    EXPECT_EQ(std::string(lastLine("motd\r\nlast\r\n")), std::string("last"));
 }
 
-TEST_CASE("The probe finds an installed matmux first, then one on PATH") {
+TEST_CASE("The probe finds an installed matmux first, then one on PATH, and its daemon's version") {
     const std::string home = scratch("mobile-test");
     std::string out;
     EXPECT_EQ(sh("HOME=" + home + " PATH=/usr/bin:/bin " + viaSh(probeScript()), out), 0);
-    EXPECT(out.rfind("none ", 0) == 0);
+    auto p = parseProbe(out);
+    EXPECT(p && p->matmux.empty() && !p->system.empty());
+    const std::string bin = home + "/.local/share/matterm/bin";
     out.clear();
-    sh("mkdir -p " + home + "/.local/share/matterm/bin && printf '#!/bin/sh\\n' > " + home +
-           "/.local/share/matterm/bin/matmux && chmod 700 " + home + "/.local/share/matterm/bin/matmux",
+    sh("mkdir -p " + bin + " && printf '#!/bin/sh\\n' > " + bin + "/matmux && chmod 700 " + bin + "/matmux", out);
+    out.clear();
+    EXPECT_EQ(sh("HOME=" + home + " PATH=/usr/bin:/bin " + viaSh(probeScript()), out), 0);
+    p = parseProbe(out);
+    EXPECT(p && p->matmux == bin + "/matmux" && p->daemonVersion.empty());
+    out.clear();
+    sh("printf '#!/bin/sh\\necho matterm-daemon 1.3.7+x\\n' > " + bin + "/matterm-daemon && chmod 700 " + bin +
+           "/matterm-daemon",
        out);
     out.clear();
-    EXPECT_EQ(sh("HOME=" + home + " " + viaSh(probeScript()), out), 0);
-    EXPECT_EQ(out, "matmux " + home + "/.local/share/matterm/bin/matmux\n");
+    EXPECT_EQ(sh("HOME=" + home + " PATH=/usr/bin:/bin " + viaSh(probeScript()), out), 0);
+    p = parseProbe(out);
+    EXPECT(p && p->ownDaemon && p->daemonVersion == "matterm-daemon 1.3.7+x");
     sh("rm -rf " + home, out);
 }
 
@@ -495,26 +508,6 @@ TEST_CASE("A command that asks takes words first; Escape goes back, then closes"
     EXPECT(!palette.key("\x1b")); // Back to the list.
     const auto closed = palette.key("\x1b");
     EXPECT(closed && *closed == "close");
-}
-
-TEST_CASE("The daemon's version there, and whether an app installed it") {
-    auto d = parseDaemonVersion("motd\ndaemon own matterm-daemon 1.3.7+abc\n");
-    EXPECT(d && d->own && d->version == "matterm-daemon 1.3.7+abc");
-    d = parseDaemonVersion("daemon other matterm-daemon 1.3.8");
-    EXPECT(d && !d->own && d->version == "matterm-daemon 1.3.8");
-    EXPECT(!parseDaemonVersion(""));
-    const std::string home = std::filesystem::temp_directory_path() / ("mt-dv-" + std::to_string(::getpid()));
-    std::filesystem::create_directories(home + "/.local/share/matterm/bin");
-    {
-        std::ofstream f(home + "/.local/share/matterm/bin/matterm-daemon");
-        f << "#!/bin/sh\necho matterm-daemon 1.3.7+x\n";
-    }
-    std::filesystem::permissions(home + "/.local/share/matterm/bin/matterm-daemon", std::filesystem::perms::owner_all);
-    std::string out;
-    EXPECT_EQ(sh("HOME=" + home + " " + viaSh(daemonVersionScript(home + "/.local/share/matterm/bin/matmux")), out), 0);
-    d = parseDaemonVersion(out);
-    EXPECT(d && d->own && d->version == "matterm-daemon 1.3.7+x");
-    std::filesystem::remove_all(home);
 }
 
 TEST_SUIT_END

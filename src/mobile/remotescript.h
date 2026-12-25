@@ -34,80 +34,62 @@ inline std::string viaSh(std::string_view script) {
 
 inline constexpr std::string_view installDir = "$HOME/.local/share/matterm/bin";
 
-// Prints "matmux PATH" when there is a matmux (the installed one first, then one on PATH), else
-// "none SYSTEM MACHINE" (uname -sm), for the question whether the app's copy would run there.
+// The last line of a command's output, without its line end (a login shell may print something
+// first, a motd say).
+inline std::string_view lastLine(std::string_view output) {
+    while (!output.empty() && (output.back() == '\n' || output.back() == '\r')) {
+        output.remove_suffix(1);
+    }
+    if (const auto newline = output.rfind('\n'); newline != std::string_view::npos) {
+        output.remove_prefix(newline + 1);
+    }
+    return output;
+}
+
+// What is on the computer, in one run: prints "probe", the system (uname -sm), the matmux there
+// (the installed one first, then one on PATH; empty for none), whether its daemon is the copy an
+// app installed ("own", in ~/.local/share/matterm/bin) or the owner's ("other"), and that daemon's
+// --version line, separated by tabs. The daemon is the matterm-daemon beside matmux, else the one
+// on PATH; without one the last two are empty.
 inline std::string probeScript() {
-    return "d=\"" + std::string(installDir) +
-           "\"; if [ -x \"$d/matmux\" ]; then echo \"matmux $d/matmux\"; "
-           "elif p=$(command -v matmux 2>/dev/null) && [ -n \"$p\" ]; then echo \"matmux $p\"; "
-           "else echo \"none $(uname -sm)\"; fi";
+    return "d=\"" + std::string(installDir) + "\"; m=; o=; v=; "
+           "if [ -x \"$d/matmux\" ]; then m=\"$d/matmux\"; "
+           "elif p=$(command -v matmux 2>/dev/null) && [ -n \"$p\" ]; then m=$p; fi; "
+           "if [ -n \"$m\" ]; then x=\"${m%/*}/matterm-daemon\"; "
+           "[ -x \"$x\" ] || x=$(command -v matterm-daemon 2>/dev/null) || x=; "
+           "if [ -n \"$x\" ]; then case \"$m\" in \"$d/\"*) o=own;; *) o=other;; esac; "
+           "v=$(\"$x\" --version 2>/dev/null | head -n 1); fi; fi; "
+           "printf 'probe\\t%s\\t%s\\t%s\\t%s\\n' \"$(uname -sm)\" \"$m\" \"$o\" \"$v\"";
 }
 
 struct Probe {
-    std::string matmux; // Its path, when there is one.
-    std::string system; // Otherwise "Linux x86_64" and the like.
+    std::string system;        // "Linux x86_64" and the like.
+    std::string matmux;        // Its path, when there is one.
+    bool ownDaemon = false;    // The daemon there is the copy an app installed.
+    std::string daemonVersion; // Its --version line ("matterm-daemon 1.3.7+abc"); empty: none.
 };
 
-// The probe's answer; nothing when the output is not one (the login shell printed something else
-// first: only the last line counts).
+// The probe's answer (its last line); nothing when the output is not one.
 inline std::optional<Probe> parseProbe(std::string_view output) {
-    while (!output.empty() && (output.back() == '\n' || output.back() == '\r')) {
-        output.remove_suffix(1);
+    output = lastLine(output);
+    std::string_view fields[5];
+    for (int i = 0; i < 5; ++i) {
+        const auto tab = i < 4 ? output.find('\t') : std::string_view::npos;
+        if (i < 4 && tab == std::string_view::npos) {
+            return std::nullopt;
+        }
+        fields[i] = output.substr(0, tab);
+        output = tab == std::string_view::npos ? std::string_view() : output.substr(tab + 1);
     }
-    if (const auto newline = output.rfind('\n'); newline != std::string_view::npos) {
-        output.remove_prefix(newline + 1);
-    }
-    Probe probe;
-    if (output.rfind("matmux ", 0) == 0 && output.size() > 7) {
-        probe.matmux = std::string(output.substr(7));
-        return probe;
-    }
-    if (output.rfind("none ", 0) == 0) {
-        probe.system = std::string(output.substr(5));
-        return probe;
-    }
-    return std::nullopt;
-}
-
-// Prints "daemon own VERSIONTEXT" or "daemon other VERSIONTEXT" for the matterm-daemon beside
-// `matmux` (else the one on PATH): "own" when it is the copy an app installed
-// (~/.local/share/matterm/bin), "other" for one the owner put there. Nothing without a daemon.
-inline std::string daemonVersionScript(std::string_view matmux) {
-    return "m=" + shellQuote(matmux) +
-           "; x=\"${m%/*}/matterm-daemon\"; [ -x \"$x\" ] || x=$(command -v matterm-daemon) || exit 0; "
-           "case \"$m\" in \"" + std::string(installDir) + "/\"*) o=own;; *) o=other;; esac; "
-           "echo \"daemon $o $(\"$x\" --version 2>/dev/null | head -n 1)\"";
-}
-
-struct DaemonThere {
-    bool own = false;     // The copy an app installed, not the owner's own.
-    std::string version;  // Its --version line ("matterm-daemon 1.3.7+abc"), maybe empty.
-};
-
-// The answer of daemonVersionScript (its last line); nothing when there is no daemon.
-inline std::optional<DaemonThere> parseDaemonVersion(std::string_view output) {
-    while (!output.empty() && (output.back() == '\n' || output.back() == '\r')) {
-        output.remove_suffix(1);
-    }
-    if (const auto newline = output.rfind('\n'); newline != std::string_view::npos) {
-        output.remove_prefix(newline + 1);
-    }
-    DaemonThere d;
-    if (output.rfind("daemon own", 0) == 0) {
-        d.own = true;
-        output.remove_prefix(10);
-    }
-    else if (output.rfind("daemon other", 0) == 0) {
-        output.remove_prefix(12);
-    }
-    else {
+    if (fields[0] != "probe") {
         return std::nullopt;
     }
-    while (!output.empty() && output.front() == ' ') {
-        output.remove_prefix(1);
-    }
-    d.version = std::string(output);
-    return d;
+    Probe probe;
+    probe.system = std::string(fields[1]);
+    probe.matmux = std::string(fields[2]);
+    probe.ownDaemon = fields[3] == "own";
+    probe.daemonVersion = std::string(fields[4]);
+    return probe;
 }
 
 // The copy the app carries runs on this system.

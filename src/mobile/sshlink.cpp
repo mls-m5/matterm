@@ -312,7 +312,7 @@ private:
             }
             s_->status("Starting the daemon ...");
             const int status = run(viaSh(daemonSocketScript(path)), {}, out, &err);
-            daemonSocket_ = lastLine(out);
+            daemonSocket_ = std::string(lastLine(out));
             if (status != 0 || daemonSocket_.empty() || daemonSocket_.front() != '/') {
                 reason = "Cannot start the daemon there: " + err + out;
                 return false;
@@ -452,14 +452,6 @@ private:
             ssh_free(jump);
         });
         return true;
-    }
-
-    static std::string lastLine(std::string text) {
-        while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
-            text.pop_back();
-        }
-        const auto newline = text.rfind('\n');
-        return newline == std::string::npos ? text : text.substr(newline + 1);
     }
 
     // L: a listening socket on the phone's 127.0.0.1; R: the computer listens (sshd's
@@ -715,33 +707,21 @@ private:
         // A matmux is there: kept, unless its daemon is older than this app's (it would lack what
         // the app uses, such as files). The copy an app installed is updated by itself; one the
         // owner put there only after asking.
-        bool own = true;
-        std::string olderText;
-        if (!probe->matmux.empty()) {
-            out.clear();
-            run(viaSh(daemonVersionScript(probe->matmux)), {}, out);
-            const auto there = parseDaemonVersion(out);
-            const auto version = there ? mtd::findVersionInText(there->version) : std::nullopt;
-            const bool older = version && version->format == mtd::kControlFormat &&
-                               version->breaking == mtd::kControlBreaking && version->additive < mtd::kControlAdditive;
-            if (!older) {
-                path = probe->matmux;
-                return true;
-            }
-            own = there->own;
-            olderText = mtd::toString(*version);
-            std::string system;
-            run(viaSh("uname -sm"), {}, system);
-            while (!system.empty() && (system.back() == '\n' || system.back() == '\r')) {
-                system.pop_back();
-            }
-            probe->system = system.substr(system.rfind('\n') + 1);
+        mtd::Version mine;
+        mine.format = mtd::kControlFormat;
+        mine.breaking = mtd::kControlBreaking;
+        mine.additive = mtd::kControlAdditive;
+        const auto version = mtd::findVersionInText(probe->daemonVersion);
+        const bool older = version && mtd::compatibility(mine, *version) == mtd::Compatibility::DaemonOlder;
+        if (!probe->matmux.empty() && !older) {
+            path = probe->matmux;
+            return true;
         }
+        const bool own = probe->ownDaemon;
         const std::string why = probe->matmux.empty()
                                     ? "There is no matmux on the computer."
-                                    : "matterm on the computer is older (" + olderText + ") than this app's (" +
-                                          std::to_string(mtd::kControlFormat) + "." + std::to_string(mtd::kControlBreaking) +
-                                          "." + std::to_string(mtd::kControlAdditive) + ").";
+                                    : "matterm on the computer is older (" + mtd::toString(*version) +
+                                          ") than this app's (" + mtd::toString(mine) + ").";
         // Updating the app's own copy is not asked about: the app put it there.
         const auto ask = [&](const std::string &question) {
             if (!probe->matmux.empty() && own) {
