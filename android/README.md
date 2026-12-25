@@ -37,7 +37,7 @@ After that, connecting takes you straight to the terminal you used last.
 - **Tap** the terminal to bring up the keyboard.
 - **Drag** to scroll back; let go while moving and it glides on. The ↓ at the bottom right goes back
   to the newest output.
-- **Long press** selects a word; drag the handles, or use Copy, Line, Word and All above it.
+- **Long press** selects a word; drag the handles, or use Copy, Line, Word, All or Paste above it (Paste also works when the keyboard's own paste does not).
 - **Pinch** for bigger or smaller text.
 - **The extra keys** at the bottom: ≡ (the side menu), Esc, Ctrl, Alt, Tab, arrows, PgUp, PgDn, Cmd
   (the palette), a few symbols, Home and End. Ctrl and Alt stay on for the next key.

@@ -508,14 +508,16 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
     };
     // A selection made with a finger (src/frontend/textselection.h): a handle under its first
     // and last cell to drag, and buttons above it: Copy, Line (the whole line, wrapped or not),
-    // Word, All. Nothing is copied until Copy; a short note says it was.
+    // Word, All, Paste (the clipboard, as the menu's Paste; also when the keyboard's own paste
+    // does not reach the app). Nothing is copied until Copy; a short note says it was.
     bool touchSelecting = false;
     std::optional<SDL_FingerID> handleFinger, actionFinger;
     bool handleIsStart = false;
     std::string note;
     Uint64 noteUntil = 0;
-    static constexpr std::string_view actionText = "  Copy  Line  Word  All  ";
-    static constexpr int actionAt[] = {2, 8, 14, 20}, actionLength[] = {4, 4, 4, 3};
+    static constexpr std::string_view actionText = "  Copy  Line  Word  All  Paste  ";
+    static constexpr int actionAt[] = {2, 8, 14, 20, 25}, actionLength[] = {4, 4, 4, 3, 5};
+    static constexpr int actionCount = int(std::size(actionAt));
     TerminalModel actionModel(actionText.size(), 1, 0), noteModel(10, 1, 0);
     VtParser actionParser(actionModel), noteParser(noteModel);
     actionParser.feed("\x1b[?25l\x1b[7m" + std::string(actionText) + "\x1b[0m");
@@ -580,6 +582,11 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
         else if (index == 3) {
             selection = Selection::all(model);
         }
+        else if (index == 4) {
+            selection.reset();
+            touchSelecting = false;
+            screen.pasteNow();
+        }
     };
     screen.selectAllNow = [&] {
         selection = Selection::all(model);
@@ -638,7 +645,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
             auto buttons = actionModel.frame(backend.cellHeight());
             buttons.palette = &defaultPalette;
             backend.render(buttons);
-            for (int i = 1; i < 4; ++i) { // Lines between the buttons.
+            for (int i = 1; i < actionCount; ++i) { // Lines between the buttons.
                 backend.drawRect({g->bar.x + (actionAt[i] - 1) * backend.cellWidth(), g->bar.y + g->bar.h / 5, 1,
                                   g->bar.h - 2 * (g->bar.h / 5)},
                                  dark);
@@ -805,7 +812,7 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
                 actionFinger.reset();
                 if (const auto g = selectionGeometry()) {
                     const int column = (int(x * scaleX) - g->bar.x - 2) / std::max(1, backend.cellWidth());
-                    for (int i = 0; i < 4; ++i) {
+                    for (int i = 0; i < actionCount; ++i) {
                         if (column >= actionAt[i] - 1 && column < actionAt[i] + actionLength[i] + 1 &&
                             int(y * scaleY) >= g->bar.y && int(y * scaleY) < g->bar.y + g->bar.h) {
                             selectionAction(i);
