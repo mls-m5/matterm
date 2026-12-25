@@ -510,4 +510,18 @@ TEST_CASE("A command that asks takes words first; Escape goes back, then closes"
     EXPECT(closed && *closed == "close");
 }
 
+TEST_CASE("Text in cells: cut and padded by characters, typed letters marked, backspace by character") {
+    using namespace mobile::text;
+    EXPECT_EQ(cells("h\xc3\xa5r"), std::size_t(3));
+    EXPECT_EQ(fit("h\xc3\xa5r", 5), std::string("h\xc3\xa5r  "));
+    EXPECT_EQ(fit("h\xc3\xa5rlig", 2), std::string("h\xc3\xa5"));
+    EXPECT_EQ(fit("ab", 2, {1}, "S"), std::string("a\x1b[1;4mb\x1b[0mS"));
+    std::string line = "a\xc3\xa5";
+    eraseLast(line);
+    EXPECT_EQ(line, std::string("a"));
+    eraseLast(line);
+    eraseLast(line);
+    EXPECT(line.empty());
+}
+
 TEST_SUIT_END

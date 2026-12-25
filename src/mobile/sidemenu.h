@@ -5,6 +5,8 @@
 // small terminal of its own over the left of the screen (drawing()); a tap is a row (tap()), the
 // keyboard moves a highlight (key()). Pure, unit-tested.
 
+#include "textcells.h"
+
 #include <algorithm>
 #include <optional>
 #include <string>
@@ -96,13 +98,7 @@ public:
                     return choice;
                 }
                 if (c == '\x7f' || c == '\b') {
-                    while (!renaming_->empty()) {
-                        const bool continuation = (static_cast<unsigned char>(renaming_->back()) & 0xc0) == 0x80;
-                        renaming_->pop_back();
-                        if (!continuation) {
-                            break;
-                        }
-                    }
+                    mobile::text::eraseLast(*renaming_);
                 }
                 else if (static_cast<unsigned char>(c) >= 0x20 && renaming_->size() < 64) {
                     *renaming_ += c;
@@ -150,10 +146,10 @@ public:
             }
             const int room = std::max(1, rows - 2);
             const std::size_t first = lines.size() > std::size_t(room) ? lines.size() - std::size_t(room) : 0;
-            out += "\x1b[1;1H\x1b[1m" + fit(" Messages (tap: copy them, back)", columns) + "\x1b[0m";
+            out += "\x1b[1;1H\x1b[1m" + mobile::text::fit(" Messages (tap: copy them, back)", columns) + "\x1b[0m";
             int row = 3;
             for (std::size_t i = first; i < lines.size(); ++i, ++row) {
-                out += "\x1b[" + std::to_string(row) + ";1H" + fit(lines[i], columns);
+                out += "\x1b[" + std::to_string(row) + ";1H" + mobile::text::fit(lines[i], columns);
             }
             return out;
         }
@@ -161,7 +157,7 @@ public:
             if (row >= rows) {
                 return;
             }
-            out += "\x1b[" + std::to_string(row + 1) + ";1H" + style + fit(text, columns) + "\x1b[0m";
+            out += "\x1b[" + std::to_string(row + 1) + ";1H" + style + mobile::text::fit(text, columns) + "\x1b[0m";
         };
         line(0, " " + content_.title, "\x1b[1m");
         for (std::size_t i = 0; i < rows_.size(); ++i) {
@@ -195,20 +191,6 @@ private:
         std::string text;
     };
 
-    // Text cut or padded to `columns` cells (one per character: the labels are plain).
-    static std::string fit(const std::string &text, int columns) {
-        std::string out;
-        int cells = 0;
-        for (std::size_t i = 0; i < text.size() && cells < columns;) {
-            std::size_t length = 1;
-            const auto c = static_cast<unsigned char>(text[i]);
-            length = c < 0x80 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
-            out += text.substr(i, length);
-            i += length;
-            ++cells;
-        }
-        return out + std::string(std::size_t(std::max(0, columns - cells)), ' ');
-    }
 
     std::vector<Row> layout() const {
         std::vector<Row> rows;

@@ -5,6 +5,7 @@
 // shell. What the person chose comes out of takeRequest(); the app does the connecting. Pure,
 // unit-tested (test/launcher_test.cpp).
 
+#include "textcells.h"
 #include "computers.h"
 #include "scriptedlink.h"
 
@@ -88,10 +89,7 @@ public:
             }
             else if (c == '\x7f' || c == '\b') {
                 if (!line_.empty()) {
-                    // Back over one character, however many bytes it is.
-                    do {
-                        line_.pop_back();
-                    } while (!line_.empty() && (static_cast<unsigned char>(line_.back()) & 0xc0) == 0x80);
+                    mobile::text::eraseLast(line_);
                     out += "\b \b";
                 }
             }

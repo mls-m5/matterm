@@ -6,6 +6,7 @@
 // choose. A command that needs words (a new
 // name, "yes" before ending a terminal) asks for them on the same line. Pure, unit-tested.
 
+#include "textcells.h"
 #include "fuzzymatch.h"
 
 #include <algorithm>
@@ -80,13 +81,7 @@ public:
                 return enter();
             }
             if (c == '\x7f' || c == '\b') {
-                while (!line.empty()) {
-                    const bool continuation = (static_cast<unsigned char>(line.back()) & 0xc0) == 0x80;
-                    line.pop_back();
-                    if (!continuation) {
-                        break;
-                    }
-                }
+                mobile::text::eraseLast(line);
                 if (!asking_) {
                     highlight_ = 0;
                 }
@@ -123,7 +118,7 @@ public:
         std::string out = "\x1b[0m\x1b[H\x1b[2J\x1b[?25l";
         const auto line = [&](int row, const std::string &text, const char *style) {
             if (row < rows) {
-                out += "\x1b[" + std::to_string(row + 1) + ";1H" + style + fit(text, columns) + "\x1b[0m";
+                out += "\x1b[" + std::to_string(row + 1) + ";1H" + style + mobile::text::fit(text, columns) + "\x1b[0m";
             }
         };
         if (asking_) {
@@ -139,16 +134,16 @@ public:
         for (std::size_t i = 0; i < found.size() && int(i) + 1 < rows; ++i) {
             const char *style = int(i) + first_ == highlight_ ? "\x1b[7m" : "";
             const auto &item = *found[i].item;
-            const int room = columns - 3 - (item.detail.empty() ? 0 : int(cellsOf(item.detail)) + 2);
+            const int room = columns - 3 - (item.detail.empty() ? 0 : int(mobile::text::cells(item.detail)) + 2);
             out += "\x1b[" + std::to_string(i + 2) + ";1H" + style + "   ";
             if (room >= 8 || item.detail.empty()) {
-                out += marked(item.label, found[i].match.offsets, std::max(room, 1), style);
+                out += mobile::text::fit(item.label, std::max(room, 1), found[i].match.offsets, style);
                 if (!item.detail.empty()) {
                     out += "  \x1b[2m" + item.detail + "\x1b[0m" + style;
                 }
             }
             else {
-                out += marked(item.label, found[i].match.offsets, columns - 3, style);
+                out += mobile::text::fit(item.label, columns - 3, found[i].match.offsets, style);
             }
             out += "\x1b[0m";
         }
@@ -186,42 +181,8 @@ private:
         return out;
     }
 
-    // A label with the typed letters in bold and underlined (seen without colour), the rest in
-    // `style`, fitted to `columns` cells.
-    static std::string marked(const std::string &text, const std::vector<std::size_t> &hits, int columns,
-                              const char *style) {
-        std::string out;
-        int cells = 0;
-        std::size_t hit = 0;
-        for (std::size_t i = 0; i < text.size() && cells < columns;) {
-            const auto c = static_cast<unsigned char>(text[i]);
-            const std::size_t length = c < 0x80 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
-            bool on = false;
-            while (hit < hits.size() && hits[hit] < i + length) {
-                on = on || hits[hit] >= i;
-                ++hit;
-            }
-            out += on ? std::string("\x1b[1;4m") + text.substr(i, length) + "\x1b[0m" + style
-                      : text.substr(i, length);
-            i += length;
-            ++cells;
-        }
-        return out + std::string(std::size_t(std::max(0, columns - cells)), ' ');
-    }
 
 
-    static std::string fit(const std::string &text, int columns) {
-        std::string out;
-        int cells = 0;
-        for (std::size_t i = 0; i < text.size() && cells < columns;) {
-            const auto c = static_cast<unsigned char>(text[i]);
-            const std::size_t length = c < 0x80 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
-            out += text.substr(i, length);
-            i += length;
-            ++cells;
-        }
-        return out + std::string(std::size_t(std::max(0, columns - cells)), ' ');
-    }
 
     std::optional<std::string> enter() {
         if (asking_) {
@@ -245,13 +206,6 @@ private:
         return item.id;
     }
 
-    static std::size_t cellsOf(const std::string &text) {
-        std::size_t cells = 0;
-        for (const char c : text) {
-            cells += (static_cast<unsigned char>(c) & 0xc0) != 0x80;
-        }
-        return cells;
-    }
 
     std::vector<Item> items_;
     std::string title_;
