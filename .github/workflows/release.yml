@@ -110,7 +110,7 @@ jobs:
           cd site
           mkdir -p repo metadata
           cp "$GITHUB_WORKSPACE/dist/matterm-${VERSION}.apk" repo/
-          cp -r "$GITHUB_WORKSPACE/fastlane/metadata/android/." metadata/io.github.mls_m5.matterm/ 2>/dev/null || true
+          cp -r "$GITHUB_WORKSPACE/fastlane/metadata/android/." metadata/se.laserskold.matterm/ 2>/dev/null || true
           python3 "$GITHUB_WORKSPACE/tools/android/fdroid-config.py" "$RUNNER_TEMP/release.keystore" "$PAGES_URL" > config.yml
           chmod 600 config.yml
           fdroid update --create-metadata --pretty

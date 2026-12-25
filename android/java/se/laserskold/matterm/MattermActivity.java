@@ -1,4 +1,4 @@
-package io.github.mls_m5.matterm;
+package se.laserskold.matterm;
 
 import android.content.Intent;
 import android.database.Cursor;

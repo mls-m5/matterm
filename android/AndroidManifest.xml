@@ -2,7 +2,7 @@
 <!-- The version is VERSION's (tools/release.sh writes both; the code is
      major*1000000 + minor*1000 + patch); tools/android/build-apk.sh sets the SDK levels. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="io.github.mls_m5.matterm"
+    package="se.laserskold.matterm"
     android:versionCode="1000"
     android:versionName="0.1.0">
 

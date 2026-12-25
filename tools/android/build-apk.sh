@@ -16,7 +16,7 @@
 #   --keystore FILE    sign with this keystore (MATTERM_KEYSTORE_PASSWORD, MATTERM_KEY_ALIAS;
 #                      default: ~/.android/debug.keystore, made when missing)
 #   --real-package     a build signed with the debug key is "matterm dev"
-#                      (io.github.mls_m5.matterm.dev), so that it lives beside the real app with
+#                      (se.laserskold.matterm.dev), so that it lives beside the real app with
 #                      data of its own; this gives it the real package instead. --unsigned and
 #                      --keystore builds always have the real one.
 # Needs: ANDROID_HOME (or ~/Android/Sdk) with platforms;android-35, build-tools;35.0.0 and an
@@ -181,7 +181,7 @@ mkdir -p "$stage/classes"
 find "$sdl/android-project/app/src/main/java" "$root/android/java" -name '*.java' > "$stage/sources.txt"
 javac -nowarn -encoding UTF-8 --release 8 -classpath "$platform" -d "$stage/classes" @"$stage/sources.txt" 2>&1 |
     grep -v '^warning: \[options\]\|^Note: \|^[0-9]* warnings\?$' >&2 || true
-[ -f "$stage/classes/io/github/mls_m5/matterm/MattermActivity.class" ] || { echo "javac failed" >&2; exit 1; }
+[ -f "$stage/classes/se/laserskold/matterm/MattermActivity.class" ] || { echo "javac failed" >&2; exit 1; }
 "$tools/d8" --release --min-api $min_sdk --lib "$platform" --output "$stage" \
     $(find "$stage/classes" -name '*.class')
 
@@ -209,7 +209,7 @@ for density in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
 done
 # A development build lives beside the real app: its own package (and so its own data, computers
 # and key) and its own name under the icon. The Java classes keep their package (JNI names them).
-package=io.github.mls_m5.matterm
+package=se.laserskold.matterm
 if [ "$signing" = debug ] && [ "$real_package" = no ]; then
     package=$package.dev
     sed -i 's|<string name="app_name">matterm</string>|<string name="app_name">matterm dev</string>|' \

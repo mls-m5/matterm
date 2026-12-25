@@ -1775,7 +1775,7 @@ int main(int argc, char **argv) {
 
 #ifdef __ANDROID__
 // MattermActivity.nativeDocument: the file picker's answer (android/java/.../MattermActivity.java).
-extern "C" JNIEXPORT void JNICALL Java_io_github_mls_1m5_matterm_MattermActivity_nativeDocument(
+extern "C" JNIEXPORT void JNICALL Java_se_laserskold_matterm_MattermActivity_nativeDocument(
     JNIEnv *env, jclass, jint purpose, jint fd, jstring name, jlong size) {
     Document d;
     d.purpose = int(purpose);

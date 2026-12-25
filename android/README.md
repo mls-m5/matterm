@@ -125,7 +125,7 @@ no Android Studio):
 - zipalign and apksigner.
 
 A build signed with the debug key (the default) is **matterm dev**, package
-`io.github.mls_m5.matterm.dev`: it lives beside the real app (`io.github.mls_m5.matterm`, what
+`se.laserskold.matterm.dev`: it lives beside the real app (`se.laserskold.matterm`, what
 `--keystore` and `--unsigned` build, F-Droid's), with its own computers, key and known hosts, so that
 trying a new build never touches the app in daily use. `--real-package` gives a debug build the real
 package (it then replaces a real app only if that one was signed with the same debug key).
@@ -176,7 +176,7 @@ connected; `adb` is in the SDK's platform-tools, or `apt install adb`):
 
 ```sh
 adb logcat -c                                         # empty the log
-adb shell am start -n io.github.mls_m5.matterm.dev/io.github.mls_m5.matterm.MattermActivity  # matterm dev
+adb shell am start -n se.laserskold.matterm.dev/se.laserskold.matterm.MattermActivity  # matterm dev
 sleep 5
 adb logcat -d > crash.txt                             # the log since
 grep -nE "AndroidRuntime|DEBUG|libc|SDL|matterm" crash.txt

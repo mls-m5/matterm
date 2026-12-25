@@ -11,7 +11,7 @@ A release is a tag `vX.Y.Z`. `.github/workflows/release.yml` then builds, on Git
    `pages.yml` beside the browser demo: `https://mls-m5.github.io/matterm/fdroid/repo`.
 
 The official F-Droid builds the same tag from source with its own recipe
-(`android/fdroid/io.github.mls_m5.matterm.yml`) and signs with its own key.
+(`android/fdroid/se.laserskold.matterm.yml`) and signs with its own key.
 
 ## Once: the release key
 
@@ -59,8 +59,8 @@ keytool -list -v -keystore matterm-release.keystore -alias matterm | grep SHA256
 ## Sending it to the official F-Droid
 
 1. On gitlab.com: an account, then fork `fdroid/fdroiddata`.
-2. In the fork: add `metadata/io.github.mls_m5.matterm.yml` (a copy of
-   `android/fdroid/io.github.mls_m5.matterm.yml`, with `versionName`, `versionCode` and `commit` of
+2. In the fork: add `metadata/se.laserskold.matterm.yml` (a copy of
+   `android/fdroid/se.laserskold.matterm.yml`, with `versionName`, `versionCode` and `commit` of
    the tag).
 3. A merge request to `fdroid/fdroiddata`, with their template filled in. Their CI builds it; the
    reviewers may ask about things (the Linux programs inside the APK are built from this source by
