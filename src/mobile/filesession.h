@@ -238,7 +238,7 @@ private:
             version_ = mtd::versionFromWelcome(welcome->build, welcome->version);
             if (version_->breaking != mtd::kControlBreaking || version_->additive < 8) {
                 return failAll("the daemon on the computer is " + mtd::toString(*version_) +
-                               "; files need 1.3.8 or newer (update matterm there)");
+                               "; files need 1.3.8 or newer (connect again: the app updates it)");
             }
             return pump();
         }

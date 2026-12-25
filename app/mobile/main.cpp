@@ -664,7 +664,6 @@ private:
         }
         mobile::SshSetup setup;
         setup.computer = computers_[computer_];
-        setup.reinstall = std::exchange(reinstall_, false);
         if (modeOverride_) {
             setup.computer.mode = *modeOverride_;
         }
@@ -956,10 +955,6 @@ private:
         if (!messages_.empty()) {
             items.push_back({"Messages of the connection", "messages"});
         }
-        if (connected) {
-            items.push_back({"Update matterm on the computer (this app's matmux and daemon)", "reinstall",
-                             "Install them there and connect again? Terminals keep running. Type yes:"});
-        }
         if (state_ == State::Ssh || state_ == State::Waiting || state_ == State::Local) {
             items.push_back({connected || state_ == State::Local ? "Disconnect" : "Stop connecting", "disconnect"});
         }
@@ -1005,19 +1000,6 @@ private:
         }
         else if (id == "paste") {
             screen_->paste();
-        }
-        else if (id == "reinstall") {
-            if (words == "yes") {
-                reinstall_ = true;
-                later([this] {
-                    dropTerminal();
-                    files_.reset();
-                    calls_.clear();
-                    ssh_.reset();
-                    say("Updating matterm on the computer ...");
-                    connect(true);
-                });
-            }
         }
         else if (id == "fetch") {
             filesAt({}, false);
@@ -1621,7 +1603,6 @@ private:
     std::string replaceFolder_;
     std::string pendingFetch_; // Waits for the picker to say where.
     bool smoking_ = false;
-    bool reinstall_ = false; // The next connection installs this app's programs (SshSetup).
     Uint64 progressAt_ = 0;
     // The side menu, drawn as a terminal of its own over the left of the screen.
     mobile::SideMenu sideMenu_;

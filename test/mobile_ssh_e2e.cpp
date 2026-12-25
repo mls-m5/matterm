@@ -413,6 +413,21 @@ int main(int argc, char **argv) {
         s.link.close();
     }
     {
+        // The copy the app installed, but older than the app: updated without asking.
+        const auto bin = work / "home/.local/share/matterm/bin";
+        std::ofstream(bin / "matterm-daemon-old") << "#!/bin/sh\necho 'matterm-daemon 1.3.1+0ld'\n";
+        fs::permissions(bin / "matterm-daemon-old", fs::perms::owner_all);
+        fs::remove(bin / "matterm-daemon");
+        fs::create_symlink("matterm-daemon-old", bin / "matterm-daemon");
+        Session s(setup, yes);
+        std::string socket;
+        s.link.onDaemon = [&](const std::string &path) { socket = path; };
+        check(s.until([&] { return !socket.empty(); }, 60s), "5c. an older daemon the app installed: connected");
+        check(s.asked.empty(), "5c. updating the app's own copy asks nothing");
+        check(fs::read_symlink(bin / "matterm-daemon") == "matterm-daemon-test", "5c. the app's daemon is in place again");
+        s.link.close();
+    }
+    {
         // An echo server here stands for a web server on either side.
         const int server = ::socket(AF_INET, SOCK_STREAM, 0);
         sockaddr_in address{};

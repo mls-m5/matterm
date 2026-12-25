@@ -497,4 +497,24 @@ TEST_CASE("A command that asks takes words first; Escape goes back, then closes"
     EXPECT(closed && *closed == "close");
 }
 
+TEST_CASE("The daemon's version there, and whether an app installed it") {
+    auto d = parseDaemonVersion("motd\ndaemon own matterm-daemon 1.3.7+abc\n");
+    EXPECT(d && d->own && d->version == "matterm-daemon 1.3.7+abc");
+    d = parseDaemonVersion("daemon other matterm-daemon 1.3.8");
+    EXPECT(d && !d->own && d->version == "matterm-daemon 1.3.8");
+    EXPECT(!parseDaemonVersion(""));
+    const std::string home = std::filesystem::temp_directory_path() / ("mt-dv-" + std::to_string(::getpid()));
+    std::filesystem::create_directories(home + "/.local/share/matterm/bin");
+    {
+        std::ofstream f(home + "/.local/share/matterm/bin/matterm-daemon");
+        f << "#!/bin/sh\necho matterm-daemon 1.3.7+x\n";
+    }
+    std::filesystem::permissions(home + "/.local/share/matterm/bin/matterm-daemon", std::filesystem::perms::owner_all);
+    std::string out;
+    EXPECT_EQ(sh("HOME=" + home + " " + viaSh(daemonVersionScript(home + "/.local/share/matterm/bin/matmux")), out), 0);
+    d = parseDaemonVersion(out);
+    EXPECT(d && d->own && d->version == "matterm-daemon 1.3.7+x");
+    std::filesystem::remove_all(home);
+}
+
 TEST_SUIT_END

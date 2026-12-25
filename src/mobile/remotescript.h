@@ -69,6 +69,47 @@ inline std::optional<Probe> parseProbe(std::string_view output) {
     return std::nullopt;
 }
 
+// Prints "daemon own VERSIONTEXT" or "daemon other VERSIONTEXT" for the matterm-daemon beside
+// `matmux` (else the one on PATH): "own" when it is the copy an app installed
+// (~/.local/share/matterm/bin), "other" for one the owner put there. Nothing without a daemon.
+inline std::string daemonVersionScript(std::string_view matmux) {
+    return "m=" + shellQuote(matmux) +
+           "; x=\"${m%/*}/matterm-daemon\"; [ -x \"$x\" ] || x=$(command -v matterm-daemon) || exit 0; "
+           "case \"$m\" in \"" + std::string(installDir) + "/\"*) o=own;; *) o=other;; esac; "
+           "echo \"daemon $o $(\"$x\" --version 2>/dev/null | head -n 1)\"";
+}
+
+struct DaemonThere {
+    bool own = false;     // The copy an app installed, not the owner's own.
+    std::string version;  // Its --version line ("matterm-daemon 1.3.7+abc"), maybe empty.
+};
+
+// The answer of daemonVersionScript (its last line); nothing when there is no daemon.
+inline std::optional<DaemonThere> parseDaemonVersion(std::string_view output) {
+    while (!output.empty() && (output.back() == '\n' || output.back() == '\r')) {
+        output.remove_suffix(1);
+    }
+    if (const auto newline = output.rfind('\n'); newline != std::string_view::npos) {
+        output.remove_prefix(newline + 1);
+    }
+    DaemonThere d;
+    if (output.rfind("daemon own", 0) == 0) {
+        d.own = true;
+        output.remove_prefix(10);
+    }
+    else if (output.rfind("daemon other", 0) == 0) {
+        output.remove_prefix(12);
+    }
+    else {
+        return std::nullopt;
+    }
+    while (!output.empty() && output.front() == ' ') {
+        output.remove_prefix(1);
+    }
+    d.version = std::string(output);
+    return d;
+}
+
 // The copy the app carries runs on this system.
 inline bool bundleRuns(const Probe &probe) {
     return probe.system == "Linux x86_64";
