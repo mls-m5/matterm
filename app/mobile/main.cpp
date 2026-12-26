@@ -874,7 +874,6 @@ private:
             dropTerminal();
             return;
         }
-        // The new one before the old one goes: the window tells links apart by address.
         auto fresh = std::make_unique<mobile::DaemonTerminal>(fd, id, offset, screen_->columns(), screen_->rows(),
                                                               [this] { screen_->reset(); });
         dropTerminal();

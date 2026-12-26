@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <functional>
 #include <string_view>
 
@@ -18,7 +20,17 @@ public:
         std::function<void(std::string_view reason)> closed;
     };
 
+    TerminalLink() = default;
+    TerminalLink(const TerminalLink &) : TerminalLink() {}
+    TerminalLink &operator=(const TerminalLink &) { return *this; }
     virtual ~TerminalLink() = default;
+
+    // Tells this link from any other one, also from a later one that happens to get the
+    // same address after this one is gone.
+    std::uint64_t serial() const noexcept {
+        return serial_;
+    }
+
     virtual void setEvents(Events events) = 0;
     // Bytes for the program, exactly as InputEncoder produced them. False when
     // they cannot be accepted (not connected, closed).
@@ -29,4 +41,8 @@ public:
                         int pixelHeight = 0) = 0;
     // End the session.
     virtual void close() = 0;
+
+private:
+    inline static std::atomic<std::uint64_t> next_{1};
+    std::uint64_t serial_ = next_.fetch_add(1, std::memory_order_relaxed);
 };

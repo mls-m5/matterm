@@ -150,6 +150,9 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
                         1000);
     // The link the window's events go to (the host may change it at every tick).
     TerminalLink *attached = nullptr;
+    // By serial, not address: a new link can take the address of the one it replaces (dropped
+    // and made anew in one tick) and would then never get the window's events.
+    std::uint64_t attachedSerial = 0;
     VtEvents vtEvents;
     vtEvents.reply = [&](std::string_view bytes) {
         if (attached && host.answerQueries()) {
@@ -177,10 +180,11 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
     // A new link from the host gets the terminal's size and the window's events.
     const auto attach = [&] {
         TerminalLink *current = host.link();
-        if (current == attached) {
+        if (current == attached && (!current || current->serial() == attachedSerial)) {
             return;
         }
         attached = current;
+        attachedSerial = current ? current->serial() : 0;
         if (!attached) {
             return;
         }

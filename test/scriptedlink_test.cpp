@@ -465,4 +465,14 @@ TEST_CASE("Programs without tick keep no deadline") {
     EXPECT(!h.link->nextDeadline());
 }
 
+TEST_CASE("A link made where an old one was has a serial of its own") {
+    // A window that told links apart by address missed a new link at the old one's address
+    // and never sent it its events.
+    auto first = std::make_unique<Harness>();
+    const auto serial = first->link->serial();
+    first->link.reset();
+    Harness second;
+    EXPECT(second.link->serial() != serial);
+}
+
 TEST_SUIT_END
