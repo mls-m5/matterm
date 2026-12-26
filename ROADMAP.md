@@ -3,6 +3,10 @@
 This is the working plan. Check items only after implementation and tests.
 The renderer, terminal model, and protocol/OS adapters remain separately usable.
 
+## Pending audit follow-ups
+
+- [ ] Prevent file-upload collisions and unintended truncation: [implementation brief](docs/tasks/file-upload-isolation.md).
+
 ## 1. Boundaries and Existing Foundation
 
 - [x] Direct cell drawing, bounded block-backed history, and borrowed row views.
