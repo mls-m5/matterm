@@ -6,6 +6,7 @@ The renderer, terminal model, and protocol/OS adapters remain separately usable.
 ## Pending audit follow-ups
 
 - [ ] Prevent file-upload collisions and unintended truncation: [implementation brief](docs/tasks/file-upload-isolation.md).
+- [ ] Honor explicit daemon sockets during automatic upgrades: [implementation brief](docs/tasks/explicit-daemon-socket.md).
 
 ## 1. Boundaries and Existing Foundation
 
