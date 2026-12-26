@@ -14,6 +14,7 @@
 // user's own matterm. Usage: mobile_ssh_e2e WORKDIR MATMUX MATTERM-DAEMON
 #include "clientsession.h"
 #include "control.h"
+#include "daemonsession.h"
 #include "filesession.h"
 #include <fcntl.h>
 #include "sshlink.h"
@@ -497,6 +498,88 @@ int main(int argc, char **argv) {
               "8. through a jump host: connected" + (s.closed ? " (closed: " + *s.closed + ")" : std::string()));
         s.link.sendInput("echo jumped-$((2*21))\r");
         check(s.sees("jumped-42"), "8. through a jump host: a command runs");
+        s.link.close();
+    }
+    {
+        // The daemon's start never answers (as when the connection died without a word just
+        // after logging in, the phone waking on another network): given up as lost, not waited
+        // on for good.
+        const auto bin = work / "home/.local/share/matterm/bin";
+        const auto real = fs::read_symlink(bin / "matterm-daemon");
+        std::ofstream(bin / "matterm-daemon-silent")
+            << "#!/bin/sh\ncase \"$*\" in *--ensure*) exec sleep 30;; esac\nexec \"" << (bin / real).string()
+            << "\" \"$@\"\n";
+        fs::permissions(bin / "matterm-daemon-silent", fs::perms::owner_all);
+        fs::remove(bin / "matterm-daemon");
+        fs::create_symlink("matterm-daemon-silent", bin / "matterm-daemon");
+        auto silent = setup;
+        silent.quiet = 3s;
+        Session s(silent, yes);
+        const auto began = std::chrono::steady_clock::now();
+        check(s.until([&] { return s.closed.has_value(); }, 30s) && s.link.lost(),
+              "8d. a daemon start that never answers: the connection counts as lost" +
+                  (s.closed ? " (" + *s.closed + ")" : std::string()));
+        check(std::chrono::steady_clock::now() - began < 20s, "8d. and that within seconds");
+        fs::remove(bin / "matterm-daemon");
+        fs::create_symlink(real, bin / "matterm-daemon");
+    }
+    for (const bool viaJump : {false, true}) {
+        // The old connection is not gone but stalled (a phone asleep: nothing read from it) while
+        // its terminal writes a lot; a new connection must still get to the daemon.
+        const std::string name = viaJump ? "8c. via a jump host" : "8c. direct";
+        auto tabs = setup;
+        if (viaJump) {
+            tabs.computer.jump = tabs.computer.user + "@127.0.0.1:" + std::to_string(sshd.port);
+        }
+        auto old = std::make_unique<Session>(tabs, yes);
+        std::string socket;
+        old->link.onDaemon = [&](const std::string &path) { socket = path; };
+        check(old->until([&] { return !socket.empty(); }, 30s), name + ": the old connection is up");
+        UnixSocketChannel stream(old->link.openStream());
+        ClientSession::Config config;
+        config.clock = mobile::daemonClock;
+        config.extraFeatures = protocol::featureDaemon;
+        config.columns = 100;
+        config.rows = 30;
+        config.replay = true;
+        config.resetForReplay = [] {};
+        ClientSession terminal(stream, config);
+        std::string seen;
+        TerminalLink::Events out;
+        out.output = [&](std::string_view bytes) { seen.append(bytes); };
+        terminal.setEvents(std::move(out));
+        check(old->until([&] {
+            stream.poll();
+            terminal.tick();
+            return terminal.state() == ClientSession::State::Running;
+        }), name + ": a terminal attached");
+        terminal.sendInput("yes flood-flood-flood-flood | head -c 20000000; echo\r");
+        old->until([&] {
+            stream.poll();
+            terminal.tick();
+            return seen.size() > 100000;
+        });
+        // From now on nothing reads the old connection.
+        Session fresh(tabs, yes);
+        std::string again;
+        fresh.link.onDaemon = [&](const std::string &path) { again = path; };
+        check(fresh.until([&] { return !again.empty() || fresh.closed; }, 40s) && !again.empty(),
+              name + ": a new connection gets to the daemon while the old one is stalled" +
+                  (fresh.closed ? " (closed: " + *fresh.closed + ")" : std::string()));
+        fresh.link.close();
+        terminal.sendInput("\x03");
+        old->link.close();
+    }
+    for (int round = 1; round <= 3; ++round) {
+        // Tabs through the jump host, again and again (as the app connects after a sleep).
+        auto jumping = setup;
+        jumping.computer.jump = jumping.computer.user + "@127.0.0.1:" + std::to_string(sshd.port);
+        Session s(jumping, yes);
+        std::string socket;
+        s.link.onDaemon = [&](const std::string &path) { socket = path; };
+        check(s.until([&] { return !socket.empty() || s.closed; }, 30s) && !socket.empty(),
+              "8b. tabs through a jump host, round " + std::to_string(round) + ": the daemon is ready" +
+                  (s.closed ? " (closed: " + *s.closed + ")" : std::string()));
         s.link.close();
     }
     {

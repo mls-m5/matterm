@@ -12,6 +12,7 @@
 #include "computers.h"
 #include "terminallink.h"
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>
@@ -35,6 +36,9 @@ struct SshSetup {
     // (src/mobile/remotescript.h downloadScript); empty: none.
     std::string release;
     std::string releaseBase;
+    // A command there that says nothing and does not end for this long (the daemon starting, the
+    // search for matmux): the connection is taken as lost, as it may have died without a word.
+    std::chrono::seconds quiet{40};
 };
 
 class SshLink final : public TerminalLink {

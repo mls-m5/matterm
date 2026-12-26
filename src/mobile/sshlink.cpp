@@ -313,6 +313,10 @@ private:
             s_->status("Starting the daemon ...");
             const int status = run(viaSh(daemonSocketScript(path)), {}, out, &err);
             daemonSocket_ = std::string(lastLine(out));
+            if (status == -2) {
+                reason = "The computer stopped answering while the daemon started.";
+                return false;
+            }
             if (status != 0 || daemonSocket_.empty() || daemonSocket_.front() != '/') {
                 reason = "Cannot start the daemon there: " + err + out;
                 return false;
@@ -649,11 +653,16 @@ private:
 
     // Runs a command; its standard output in `out` (and its error output too, or in `err` when
     // given), `input` as its standard input. The exit status, or -1 when the command could not run.
-    int run(const std::string &command, const std::string &input, std::string &out, std::string *err = nullptr) {
-        return run(session_, command, input, out, err);
+    // A command that says nothing and does not end for `quiet` (else setup_.quiet) counts as lost
+    // (-2, `silent_` set): a connection can die without a word (the phone woke on another network,
+    // a jump host's connection with it), and a blocking read would then wait for good.
+    int run(const std::string &command, const std::string &input, std::string &out, std::string *err = nullptr,
+            std::optional<std::chrono::seconds> quiet = {}) {
+        return run(session_, command, input, out, err, quiet);
     }
     int run(ssh_session s, const std::string &command, const std::string &input, std::string &out,
-            std::string *err = nullptr) {
+            std::string *err = nullptr, std::optional<std::chrono::seconds> wait = {}) {
+        const auto quiet = wait.value_or(setup_.quiet);
         ssh_channel channel = ssh_channel_new(s);
         if (!channel) {
             return -1;
@@ -671,16 +680,48 @@ private:
             }
             ssh_channel_send_eof(channel);
             char buffer[4096];
-            for (int stream = 0; stream < 2; ++stream) {
+            auto heard = Clock::now();
+            bool lost = false;
+            // Both outputs as they come (one left unread could fill the window and stop the other).
+            while (!lost && !ssh_channel_is_eof(channel) && !ssh_channel_is_closed(channel)) {
+                bool any = false;
+                for (int stream = 0; stream < 2; ++stream) {
+                    std::string &to = stream == 1 && err ? *err : out;
+                    const int n = ssh_channel_read_timeout(channel, buffer, sizeof buffer, stream, stream ? 0 : 250);
+                    if (n == SSH_ERROR) {
+                        lost = true;
+                        break;
+                    }
+                    if (n > 0) {
+                        any = true;
+                        if (to.size() < 65536) {
+                            to.append(buffer, std::size_t(n));
+                        }
+                    }
+                }
+                if (any) {
+                    heard = Clock::now();
+                }
+                else if (Clock::now() - heard > quiet) {
+                    lost = true;
+                    silent_ = true;
+                    {
+                        std::lock_guard<std::mutex> lock(s_->mutex);
+                        s_->lost = !s_->stop; // Connecting again may well work.
+                    }
+                    trace("no answer for " + std::to_string(quiet.count()) + " s to: " + command.substr(0, 60));
+                }
+            }
+            for (int stream = 0; !lost && stream < 2; ++stream) { // What came with the end.
                 std::string &to = stream == 1 && err ? *err : out;
                 int n = 0;
-                while ((n = ssh_channel_read(channel, buffer, sizeof buffer, stream)) > 0) {
+                while ((n = ssh_channel_read_nonblocking(channel, buffer, sizeof buffer, stream)) > 0) {
                     if (to.size() < 65536) {
                         to.append(buffer, std::size_t(n));
                     }
                 }
             }
-            status = exitStatus(channel);
+            status = lost ? (silent_ ? -2 : -1) : exitStatus(channel);
         }
         ssh_channel_close(channel);
         ssh_channel_free(channel);
@@ -752,7 +793,7 @@ private:
             }
             s_->status("Downloading on the computer ...");
             out.clear();
-            if (run(viaSh(downloadScript(base, setup_.release)), {}, out) != 0 ||
+            if (run(viaSh(downloadScript(base, setup_.release)), {}, out, nullptr, std::chrono::seconds(300)) != 0 ||
                 out.find("installed") == std::string::npos) {
                 reason = "Downloading matmux failed there: " + out;
                 return false;
@@ -1125,6 +1166,7 @@ private:
     int columns_, rows_;
     ssh_session session_ = nullptr;
     ssh_channel channel_ = nullptr;
+    bool silent_ = false; // A command got no answer at all (run): the connection is taken as lost.
     ssh_key key_ = nullptr;
     std::string hostKeyProblem_;
     std::string daemonSocket_;

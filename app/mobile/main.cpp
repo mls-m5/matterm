@@ -192,7 +192,10 @@ public:
         }
 #endif
         else if (state_ == State::Ssh) {
-            wasConnected_ = wasConnected_ || ssh_->connected();
+            if (!wasConnected_ && ssh_->connected()) {
+                wasConnected_ = true;
+                attempts_ = 0; // A later loss starts again at once, not after the last wait.
+            }
             ssh_->poll();
             // The daemon says when another window took the terminal (Replaced, "session taken
             // over"); any other end of the stream (the phone slept and the stream timed out) is
@@ -731,7 +734,8 @@ private:
     }
 
     void sshClosed(const std::string &why) {
-        if (ssh_ && ssh_->lost() && wasConnected_) {
+        // Lost while connecting again (no answer as the daemon started): tried again too.
+        if (ssh_ && ssh_->lost() && (wasConnected_ || attempts_ > 0)) {
             lostConnection(why);
         }
         else {
