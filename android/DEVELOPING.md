@@ -100,8 +100,11 @@ $ANDROID_HOME/ndk/*/ndk-stack -sym build-android/symbols/arm64-v8a -i crash.txt
 
 - **Connecting**: the app runs one script on the computer that finds matmux, its daemon's version and
   the system (`src/mobile/remotescript.h`), installs or updates matmux and matterm-daemon in
-  `~/.local/share/matterm/bin` when needed (the app's own copy without asking, the owner's after
-  asking), then starts the daemon with `matterm-daemon --ensure --take-over --print-socket`. That
+  `~/.local/share/matterm/bin` when needed. Updates are automatic when the selected matmux is in
+  that directory, regardless of whether the mobile app, desktop installer or `tools/update-local.sh`
+  put it there. The probe checks matmux's path, not installer provenance. A matmux outside that
+  directory, or no matmux, requires confirmation before installing the app's copy in the shared
+  directory. It then starts the daemon with `matterm-daemon --ensure --take-over --print-socket`. That
   gathers older daemons' terminals into the new daemon and stops old ones without terminals
   (`src/daemon/tidy.h`, docs/tasks/daemon-handover.md); its stderr lines show as status lines.
 - **Coming back**: when the connection is lost the app connects again at once, then after 2, 4, 8 ...

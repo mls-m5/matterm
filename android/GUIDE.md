@@ -63,8 +63,12 @@ If Android closes the app anyway, it opens the same computer and terminal again 
 ## Updating
 
 When the app connects to a computer with an older matterm, it updates it there. The terminals keep
-running and are moved over to the new version. If matterm on the computer was installed by you
-rather than by the app, the app asks first.
+running and are moved over to the new version. Installations in `~/.local/share/matterm/bin` are
+updated without asking, including ones you installed yourself with `tools/update-local.sh` or the
+desktop client's installer. This directory is shared, not reserved for the mobile app.
+
+If the selected matmux is outside that directory, the app asks before installing its newer copy
+in `~/.local/share/matterm/bin`. Installing on a computer without matmux also asks first.
 
 ## When scrolling misbehaves
 
