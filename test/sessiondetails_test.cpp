@@ -29,8 +29,11 @@ TEST_CASE("Details request is bounded and rejects duplicates, invalid ids and "
     EXPECT(r.ids.size() == 2 && r.includePreview);
     EXPECT(!mtd::decodeRequest(bytes + "x"));
     auto flags = bytes;
-    flags[2] = 4; // Bits 1 (preview) and 2 (last used, 1.3.7) only.
+    flags[2] = 8; // Bits 1 (preview), 2 (last used, 1.3.7) and 4 (pid, 1.3.9) only.
     EXPECT(!mtd::decodeRequest(flags));
+    flags[2] = 4;
+    const auto pid = mtd::decodeRequest(flags);
+    EXPECT(pid && std::get<mtd::GetSessionDetails>(*pid).includePid);
     flags[2] = 3;
     const auto both = mtd::decodeRequest(flags);
     EXPECT(both.has_value());
@@ -88,6 +91,18 @@ TEST_CASE("Details presence distinguishes unknown, known empty, shell "
         EXPECT(u.rows[1].usedAgeMs == 98765u);
         EXPECT(u.rows[0].preview == details.rows[0].preview);
         EXPECT(!mtd::decodeReply(encoded.substr(0, encoded.size() - 1)));
+    }
+    {
+        auto withPid = details;
+        withPid.rows[0].usedAgeMs = 5;
+        withPid.rows[0].pid = 4242;
+        std::string encoded;
+        EXPECT(mtd::encode(mtd::ControlReply(withPid), encoded));
+        const auto back = mtd::decodeReply(encoded);
+        EXPECT(back.has_value());
+        const auto &u = std::get<mtd::SessionDetails>(*back);
+        EXPECT(u.rows[0].pid == 4242u && u.rows[0].usedAgeMs == 5u && !u.rows[1].pid);
+        EXPECT(u.rows[0].preview == details.rows[0].preview);
     }
     auto flags = bytes;
     flags[38] =

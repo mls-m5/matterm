@@ -63,7 +63,7 @@ int runAttachTty(const DaemonOptions &daemonIn) {
         }
     }
     // --last / --attach NAME: the terminal to show at once.
-    std::string startId, startTitle, startMessage;
+    std::string startId, startTitle;
     if (daemon.attachLast || !daemon.attachTo.empty()) {
         std::string error;
         const auto entries = source.list(error);
@@ -79,11 +79,13 @@ int runAttachTty(const DaemonOptions &daemonIn) {
             daemon.attachNew = true; // Nothing to come back to: a new terminal.
         }
         else {
-            startMessage = "No terminal is called \"" + daemon.attachTo + "\"";
+            // Said and ended (scripts check the exit code); `matmux --attach` alone is the list.
+            std::cerr << "matterm: no terminal is called " << daemon.attachTo << " (matmux --attach: the list)\n";
+            return 1;
         }
     }
     if (!daemon.rendered) {
-        return runPassthroughMode(daemon, source, own, startId, startTitle, startMessage);
+        return runPassthroughMode(daemon, source, own, startId, startTitle);
     }
     (void)::signal(SIGPIPE, SIG_IGN); // A write to a gone terminal is an error
                                       // return, not a signal.
@@ -104,8 +106,6 @@ int runAttachTty(const DaemonOptions &daemonIn) {
     options.newTerminal.command = daemon.attachCommand;
     options.openId = startId;
     options.openTitle = startTitle;
-    if (!startMessage.empty())
-        options.initialMessage = startMessage;
     AttachTty mode(host, source, options);
     mode.start(steadyMs());
     std::int64_t lastInput = steadyMs();

@@ -10,6 +10,7 @@
 #include "version.h"
 
 #include <exception>
+#include <unistd.h>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -23,6 +24,8 @@ void usage(std::ostream &out) {
            "       matmux [--daemon-socket PATH] --new [--name NAME] [-- "
            "COMMAND...]\n"
            "       matmux [--daemon-socket PATH] --attach [NAME] | --last\n"
+           "       matmux [--daemon-socket PATH] --new --detached [--name NAME] [--cwd DIR] [-- COMMAND...]\n"
+           "       matmux [--daemon-socket PATH] --list [--json | --names] | --kill NAME\n"
            "  Without arguments: the list of the terminals in the daemon with "
            "\"New "
            "terminal\" chosen\n"
@@ -67,6 +70,13 @@ void usage(std::ostream &out) {
            "                        missing, and attach to it at once; the "
            "program ends the client\n"
            "  --name NAME           with --new: a name for the terminal\n"
+           "  --detached            with --new: start it and do not attach; exits 0 once it runs, 1 when\n"
+           "                        NAME is taken or it cannot start (for programs: no questions)\n"
+           "  --cwd DIR             with --new: the folder it starts in (default: this one)\n"
+           "  --list                the names of the terminals, one per line (--names); --json: an array\n"
+           "                        of {id, name, attached, pid, cwd, command}, one terminal per line\n"
+           "  --kill NAME           end the terminals called NAME (or with that id): hang up, killed\n"
+           "                        after a short grace; exits 0 when they are gone, 1 when none is\n"
            "  --daemon-list         list the daemons of this user (socket, "
            "pid, version, terminals)\n"
            "  --daemon-stop         stop a daemon after asking\n"
@@ -86,6 +96,8 @@ int main(int argc, char **argv) {
     options.rendered = false; // Passthrough: the host terminal keeps its
                               // scrollback. --rendered: cell by cell.
     bool list = false, stop = false, upgrade = false, attach = false, settingsMode = false;
+    bool detached = false, terminals = false, json = false, names = false;
+    std::string cwd, kill;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--settings") {
@@ -128,6 +140,24 @@ int main(int argc, char **argv) {
         if (arg == "--new") {
             options.attachNew = true;
         }
+        else if (arg == "--detached") {
+            detached = true;
+        }
+        else if (arg == "--cwd" && i + 1 < argc) {
+            cwd = argv[++i];
+        }
+        else if (arg == "--list") {
+            terminals = true;
+        }
+        else if (arg == "--json") {
+            json = true;
+        }
+        else if (arg == "--names") {
+            names = true;
+        }
+        else if (arg == "--kill" && i + 1 < argc) {
+            kill = argv[++i];
+        }
         else if (arg == "--name" && i + 1 < argc) {
             options.attachName = argv[++i];
         }
@@ -158,6 +188,43 @@ int main(int argc, char **argv) {
         else {
             usage(std::cerr);
             return 2;
+        }
+    }
+    // For programs (docs/MATMUX_SCRIPTING.md): each on its own.
+    const bool others = attach || list || stop || upgrade || settingsMode || options.attachLast;
+    if ((json || names) && !terminals) {
+        std::cerr << "--json and --names are for --list\n";
+        return 2;
+    }
+    if (terminals || !kill.empty()) {
+        if (others || options.attachNew || detached || !cwd.empty() || !options.attachName.empty() ||
+            !options.attachCommand.empty() || (terminals && !kill.empty()) || (json && names)) {
+            std::cerr << "--list and --kill NAME go on their own (--list with --json or --names)\n";
+            return 2;
+        }
+        try {
+            return terminals ? runTerminalList(options, json) : runTerminalKill(options, kill);
+        }
+        catch (const std::exception &error) {
+            std::cerr << error.what() << '\n';
+            return 1;
+        }
+    }
+    if ((detached || !cwd.empty()) && (!options.attachNew || others)) {
+        std::cerr << "--detached and --cwd are for --new\n";
+        return 2;
+    }
+    if (!cwd.empty() && !detached && ::chdir(cwd.c_str()) != 0) {
+        std::cerr << "matmux: no such folder: " << cwd << "\n";
+        return 1;
+    }
+    if (detached) {
+        try {
+            return runNewDetached(options, cwd);
+        }
+        catch (const std::exception &error) {
+            std::cerr << error.what() << '\n';
+            return 1;
         }
     }
     if (settingsMode) {

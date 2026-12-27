@@ -2,6 +2,7 @@
 #include "daemonfixture.h"
 #include "mls-unit-test/unittest.h"
 #include "paneprobe.h"
+#include <csignal>
 #include <algorithm>
 
 namespace {
@@ -100,6 +101,17 @@ TEST_CASE("Details fetch uses retained output without attachment or takeover") {
         EXPECT(plain && !std::get<mtd::SessionDetails>(*plain)
                              .rows.front()
                              .usedAgeMs);
+        EXPECT(!std::get<mtd::SessionDetails>(*plain).rows.front().pid);
+    }
+    // The program's pid (1.3.9): only when asked; a process of this user that lives.
+    {
+        mtd::GetSessionDetails withPid{{id}, false};
+        withPid.includePid = true;
+        EXPECT(ctl->sendControl(withPid));
+        const auto reply = ctl->controlReply();
+        EXPECT(reply && std::holds_alternative<mtd::SessionDetails>(*reply));
+        const auto pid = std::get<mtd::SessionDetails>(*reply).rows.front().pid;
+        EXPECT(pid.has_value() && *pid > 1 && ::kill(pid_t(*pid), 0) == 0);
     }
     EXPECT(attached.send(protocol::Ping{99}));
     const auto pong = attached.server();

@@ -76,6 +76,54 @@ try:
     os.write(fd, b"q")
     _, st = os.waitpid(pid, 0)
     check(os.WIFEXITED(st), "q leaves the list")
+    # For programs (docs/MATMUX_SCRIPTING.md): start detached, list as JSON, end by name.
+    import json
+    work = tempfile.mkdtemp(prefix="mtw")
+    marker = os.path.join(work, "id")
+    new = run(attach, "--new", "--detached", "--name", "pis-app-main", "--cwd", work, "--",
+              "/bin/sh", "-c", "echo \"$MATTERM_SESSION\" > " + marker + "; exec sleep 60")
+    check(new.returncode == 0 and new.stdout == "", "--new --detached starts a terminal and exits 0: " + new.stderr)
+    dup = run(attach, "--new", "--detached", "--name", "pis-app-main", "--", "sleep", "60")
+    check(dup.returncode == 1 and "already runs" in dup.stderr, "a name that runs already is refused")
+    check(run(attach, "--new", "--detached", "--cwd", "/no/such", "--", "sleep", "60").returncode == 1,
+          "a folder that does not exist is refused")
+    check(run(attach, "--new", "--detached", "--", "/no/such/program").returncode == 1,
+          "a program that cannot start is an error")
+    listed = run(attach, "--list", "--json")
+    terminals = json.loads(listed.stdout) if listed.returncode == 0 else []
+    mine = [t for t in terminals if t["name"] == "pis-app-main"]
+    check(len(mine) == 1 and "\x1b" not in listed.stdout, "--list --json lists it, without escape sequences")
+    if mine:
+        t = mine[0]
+        check(t["attached"] is False and t["cwd"] == os.path.realpath(work) and isinstance(t["pid"], int),
+              "with attached, its folder and the program's pid: " + json.dumps(t))
+        alive = False
+        try:
+            os.kill(t["pid"], 0)
+            alive = True
+        except OSError:
+            pass
+        check(alive, "the pid is a process that runs")
+        time.sleep(0.3)
+        check(open(marker).read().strip() == t["id"], "MATTERM_SESSION in the terminal is its id")
+    check("pis-app-main\n" in run(attach, "--list", "--names").stdout, "--list --names: one name per line")
+    nobody = subprocess.run([attach, "--attach", "nobody"], env=env, capture_output=True, text=True,
+                            stdin=subprocess.DEVNULL, timeout=30)
+    check(nobody.returncode == 1 and "nobody" in nobody.stderr, "--attach NAME that nobody has: exit code 1")
+    killed = run(attach, "--kill", "pis-app-main")
+    check(killed.returncode == 0, "--kill NAME ends it: " + killed.stderr)
+    check(all(t["name"] != "pis-app-main" for t in json.loads(run(attach, "--list", "--json").stdout)),
+          "and it is gone from the list when --kill returns")
+    if mine:
+        # Ended; the daemon may not have collected its exit status yet (a zombie for a moment).
+        try:
+            gone = open("/proc/%d/stat" % mine[0]["pid"]).read().rsplit(")", 1)[1].split()[0] == "Z"
+        except OSError:
+            gone = True
+        check(gone, "its program has ended too")
+    again = run(attach, "--kill", "pis-app-main")
+    check(again.returncode == 1 and "no terminal" in again.stderr, "--kill of a name nobody has: exit code 1")
+    shutil.rmtree(work, ignore_errors=True)
     # No terminal to ask on: nothing is stopped.
     s = run(attach, "--daemon-stop", stdin="y\n")
     check(s.returncode != 0 and "Not stopped" in s.stdout, "stop without a terminal to ask does nothing")

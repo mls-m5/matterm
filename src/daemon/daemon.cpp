@@ -423,6 +423,8 @@ private:
                 row.id = id;
                 row.name = output->info.name;
                 if (const auto ids = d_.registry->processIds(id)) {
+                    if (m.includePid && ids->shell > 0)
+                        row.pid = std::uint32_t(ids->shell);
                     const auto state = frontend::probePane(
                         source, ids->shell, ids->foreground);
                     row.foregroundBusy = state.foregroundBusy;

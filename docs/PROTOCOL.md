@@ -619,7 +619,9 @@ rows and their presence flags are in `src/daemon/control.h` and docs/handover/fe
 as a `u64` after `outputAgeMs`. Both sides keep to their own version: a client sets bit 1 only for a daemon of 1.3.7
 or later (an older one refuses the request), and the daemon sets flag `0x10` only when asked (an older client refuses
 rows with an unknown flag). The terminal list sorts by it (most recently used first) and `matmux --last` opens the
-first one; with an older daemon both fall back to the age of the last output.
+first one; with an older daemon both fall back to the age of the last output. Bit 2 (1.3.9) asks for the pid of the
+process the terminal started (its shell or command): presence flag `0x20`, a `u32` after `usedAgeMs`, under the same
+rules (`matmux --list --json` asks for it).
 
 **Control version 1.3.6 (additive, frozen type): `HandOver`.** A newer daemon takes the terminals of a
 running one over without ending their programs (docs/tasks/daemon-handover.md). `HandOver` (0x4d):
