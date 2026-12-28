@@ -13,8 +13,8 @@ libssh_source=${LIBSSH_SOURCE:-$root/lib/android/libssh}
 mbedtls_source=${MBEDTLS_SOURCE:-$root/lib/android/mbedtls}
 openssl_source=${OPENSSL_SOURCE:-}
 # What a finished build is: the crypto and this script's recipe version (2: mbedTLS with threads;
-# 3: libssh reads OpenSSH 10's version; 4: from the submodules).
-done_mark="$crypto 4"
+# 3: libssh reads OpenSSH 10's version; 4: from the submodules; 5: with zlib, for compression).
+done_mark="$crypto 5"
 [ -f "$prefix/lib/libssh.so" ] && [ "$(cat "$prefix/crypto" 2>/dev/null)" = "$done_mark" ] && exit 0
 rm -rf "$prefix"
 mkdir -p "$prefix"
@@ -75,11 +75,12 @@ esac
 cp -r "$libssh_source" "$work/libssh-source"
 python3 -I "$(dirname "$0")/libssh-openssh10.py" "$work/libssh-source"
 
-# libssh: a client only. No GSSAPI, zlib, server, SFTP, examples or running commands from its
-# configuration; ProxyJump works in-process. Android's C library lacks the old name S_IWRITE.
+# libssh: a client only. No GSSAPI, server, SFTP, examples or running commands from its
+# configuration; ProxyJump works in-process. zlib (Android's own libz) for compression: a replay
+# of terminal output shrinks several times on a slow link. Android's C library lacks the old name S_IWRITE.
 # shellcheck disable=SC2086
 cmake -S "$work/libssh-source" -B "$work/libssh" $toolchain $with -DCMAKE_C_FLAGS=-DS_IWRITE=S_IWUSR \
-    -DBUILD_SHARED_LIBS=ON -DWITH_GSSAPI=OFF -DWITH_ZLIB=OFF -DWITH_SERVER=OFF -DWITH_SFTP=OFF \
+    -DBUILD_SHARED_LIBS=ON -DWITH_GSSAPI=OFF -DWITH_ZLIB=ON -DWITH_SERVER=OFF -DWITH_SFTP=OFF \
     -DWITH_EXAMPLES=OFF -DWITH_PCAP=OFF -DWITH_NACL=OFF -DWITH_SYMBOL_VERSIONING=OFF \
     -DWITH_EXEC=OFF -DUNIT_TESTING=OFF -DCLIENT_TESTING=OFF -DWITH_DEBUG_CALLTRACE=OFF >/dev/null
 cmake --build "$work/libssh" -j"$jobs" >/dev/null

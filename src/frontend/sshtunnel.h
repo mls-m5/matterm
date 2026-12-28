@@ -1390,7 +1390,9 @@ private:
         std::vector<std::string> a = o.sshArguments;
         // No questions: this runs without a terminal as often as with one. Given first, a user's own
         // -o BatchMode=no wins (ssh keeps the first value of an option).
-        a.insert(a.end(), {"-o", "BatchMode=yes", "-o", "ConnectTimeout=10"});
+        // Compression: terminal output (a replay after attaching, a program redrawing) shrinks several
+        // times; zlib costs microseconds per packet, so typing is not slowed.
+        a.insert(a.end(), {"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "Compression=yes"});
         return a;
     }
     static std::string lastLine(const std::string &text) {

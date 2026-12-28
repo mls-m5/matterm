@@ -274,6 +274,10 @@ private:
             ssh_options_set(session_, SSH_OPTIONS_LOG_VERBOSITY, &verbosity);
         }
         ssh_options_set(session_, SSH_OPTIONS_PROCESS_CONFIG, &no); // Not ~/.ssh/config: the app's own.
+        // Compression when the computer offers it (else none): terminal output, a replay above all,
+        // shrinks several times; zlib costs microseconds per packet, so typing is not slowed. Through a
+        // jump host this session's compression is the one that counts (the jump only passes it on).
+        ssh_options_set(session_, SSH_OPTIONS_COMPRESSION, "yes");
         // libssh's own folder (~/.ssh by default; a phone has no such thing): the app's.
         const auto slash = setup_.identity.rfind('/');
         const std::string folder = slash == std::string::npos ? "." : setup_.identity.substr(0, slash);
