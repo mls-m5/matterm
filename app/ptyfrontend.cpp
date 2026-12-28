@@ -1206,7 +1206,9 @@ int runPtyFrontend(const char *font,
     };
     std::string autoSavedName; // The file this window wrote by itself (not chosen by the owner).
     const auto saveSession = [&](const std::string &name, bool withText) {
-        const auto snapshot = captureSession(
+        // A window with more than a saved session holds: the shown tab and as many others as fit.
+        std::size_t leftOut = 0;
+        const auto snapshot = captureSessionFitting(
             workspace, name, std::int64_t(std::time(nullptr)), [&](PaneId, const NativePane &pane) {
                 SavedPane saved;
                 const auto state = paneState(const_cast<NativePane &>(pane));
@@ -1216,14 +1218,20 @@ int runPtyFrontend(const char *font,
                     saved.text = visibleText(pane.v.model());
                 }
                 return saved;
-            });
+            }, leftOut);
         if (!snapshot) {
+            notify("session not saved: its tabs cannot be saved");
             return false;
         }
         std::string error;
         if (!sessionFiles.save(*snapshot, &error)) {
             notify("session not saved: " + error);
             return false;
+        }
+        if (leftOut > 0) {
+            notify("session saved without " + std::to_string(leftOut) + (leftOut == 1 ? " tab" : " tabs") +
+                   " (a saved session holds at most " + std::to_string(LayoutSnapshot::kMaxTabs) + " tabs and " +
+                   std::to_string(LayoutSnapshot::kMaxPanes) + " terminals)");
         }
         return true;
     };
@@ -3590,32 +3598,28 @@ int runPtyFrontend(const char *font,
         if (daemonOptions.enabled &&
             SDL_GetTicks64() - recoveryPollAt >= 1000) {
             recoveryPollAt = SDL_GetTicks64();
-            auto captured = captureSession(
-                workspace, "checkpoint", 0, [](PaneId, const NativePane &pane) {
+            // Tab by tab: a window may hold more tabs and terminals than one snapshot may.
+            std::set<std::string> current;
+            for (std::size_t i = 0; i < workspace.tabCount(); ++i) {
+                auto captured = captureTab(workspace, i, "checkpoint", 0, [](PaneId, const NativePane &pane) {
                     SavedPane saved;
                     if (pane.daemon && !pane.v.ended())
                         saved.terminal = pane.daemon->sessionId();
                     return saved;
                 });
-            if (captured) {
-                std::set<std::string> current;
-                for (std::size_t i = 0; i < captured->tabs.size(); ++i) {
-                    auto &tab = captured->tabs[i];
-                    if (tab.title.empty() ||
-                        !frontend::recoverableNode(*tab.root))
-                        continue;
-                    std::string error;
-                    if (!recovery.checkpoint(workspace.tab(i)->id,
-                                             std::move(tab),
-                                             current,
-                                             error) &&
-                        !recoveryWriteFailed) {
-                        notify("Cannot save crash recovery: " + error);
-                        recoveryWriteFailed = true;
-                    }
+                if (!captured)
+                    continue;
+                auto &tab = captured->tabs.front();
+                if (tab.title.empty() || !frontend::recoverableNode(*tab.root))
+                    continue;
+                std::string error;
+                if (!recovery.checkpoint(workspace.tab(i)->id, std::move(tab), current, error) &&
+                    !recoveryWriteFailed) {
+                    notify("Cannot save crash recovery: " + error);
+                    recoveryWriteFailed = true;
                 }
-                recovery.retireExcept(current);
             }
+            recovery.retireExcept(current);
         }
         skipText = false;
         reportSettings(settingsWatch.poll(), false);

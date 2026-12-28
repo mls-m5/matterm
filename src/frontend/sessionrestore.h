@@ -125,6 +125,59 @@ std::optional<SessionSnapshot> captureTab(const Workspace<Pane> &workspace,
     return s.valid() ? std::optional<SessionSnapshot>(std::move(s)) : std::nullopt;
 }
 
+// The whole window as one snapshot even when it holds more than a snapshot may (16 tabs, 16
+// terminals, 256 KiB of text): the shown tab first, then the others in order while they fit;
+// `leftOut` counts the tabs that did not (or that could not be saved at all). nullopt: nothing fit.
+template <class Pane, class Describe>
+std::optional<SessionSnapshot> captureSessionFitting(const Workspace<Pane> &workspace,
+                                                     const std::string &name,
+                                                     std::int64_t now,
+                                                     Describe &&describe,
+                                                     std::size_t &leftOut) {
+    leftOut = 0;
+    const std::size_t count = workspace.tabCount();
+    std::vector<std::optional<SavedTab>> tabs(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (auto one = captureTab(workspace, i, name, now, describe)) tabs[i] = std::move(one->tabs.front());
+    }
+    const auto textOf = [](const SavedNode &node, auto &&self) -> std::size_t {
+        return node.leaf ? node.pane.text.size() : self(*node.first, self) + self(*node.second, self);
+    };
+    std::vector<bool> keep(count, false);
+    std::size_t kept = 0, panes = 0, text = 0;
+    const auto take = [&](std::size_t i) {
+        if (!tabs[i]) return;
+        const std::size_t n = SessionSnapshot::paneCount(*tabs[i]->root);
+        const std::size_t t = textOf(*tabs[i]->root, textOf);
+        if (kept + 1 > LayoutSnapshot::kMaxTabs || panes + n > LayoutSnapshot::kMaxPanes ||
+            text + t > SessionSnapshot::kMaxTotalText) {
+            return;
+        }
+        keep[i] = true;
+        ++kept;
+        panes += n;
+        text += t;
+    };
+    const std::size_t active = workspace.activeIndex();
+    if (active < count) take(active);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (i != active) take(i);
+    }
+    SessionSnapshot s;
+    s.name = name;
+    s.saved = now;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!keep[i]) {
+            ++leftOut;
+            continue;
+        }
+        if (i == active) s.active = s.tabs.size();
+        s.tabs.push_back(std::move(*tabs[i]));
+    }
+    if (s.tabs.empty() || !s.valid()) return std::nullopt;
+    return s;
+}
+
 struct RestoredPane {
     PaneId id = 0;
     const SavedPane *saved = nullptr; // Into the snapshot: it must outlive its use.

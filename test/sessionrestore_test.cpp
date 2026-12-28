@@ -281,4 +281,31 @@ TEST_CASE("A tab is captured alone even when the window holds more than one snap
     EXPECT(!captureTab(a.space, 20, "s", 1, describe).has_value());
 }
 
+TEST_CASE("A window larger than a saved session keeps the shown tab and as many others as fit") {
+    Rig a;
+    for (int i = 0; i < 20; ++i) {
+        a.next = "/t" + std::to_string(i);
+        a.space.apply(Command::NewTab);
+    }
+    a.space.apply(Command::SelectTab, 18);
+    const auto describe = [](PaneId, const Pane &p) { return at(p.cwd); };
+    std::size_t leftOut = 99;
+    const auto snap = captureSessionFitting(a.space, "s", 1, describe, leftOut);
+    EXPECT(snap.has_value() && snap->valid());
+    EXPECT_EQ(snap->tabs.size(), std::size_t(16));
+    EXPECT_EQ(leftOut, std::size_t(4));
+    // Tabs 0..14 and the shown one (18), in the window's order; 18 is still the shown one.
+    EXPECT_EQ(snap->tabs[0].root->pane.cwd, std::string("/t0"));
+    EXPECT_EQ(snap->tabs[14].root->pane.cwd, std::string("/t14"));
+    EXPECT_EQ(snap->tabs[15].root->pane.cwd, std::string("/t18"));
+    EXPECT_EQ(snap->active, std::size_t(15));
+    // A window within the limits is saved whole, the same as captureSession.
+    Rig b;
+    b.space.apply(Command::NewTab);
+    b.space.apply(Command::NewTab);
+    const auto whole = captureSessionFitting(b.space, "s", 1, describe, leftOut);
+    EXPECT(whole.has_value() && whole->tabs.size() == 2 && leftOut == 0);
+    EXPECT_EQ(whole->serialize(), captureSession(b.space, "s", 1, describe)->serialize());
+}
+
 TEST_SUIT_END
