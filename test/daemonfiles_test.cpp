@@ -3,7 +3,11 @@
 #include "tempdir.h"
 #include "mls-unit-test/unittest.h"
 
+#include <algorithm>
+#include <chrono>
+#include <thread>
 #include <fstream>
+#include <initializer_list>
 #include <sstream>
 
 namespace {
@@ -24,6 +28,36 @@ bool has(const std::vector<mtd::FileEntry> &entries, const std::string &path, bo
         }
     }
     return false;
+}
+} // namespace
+
+namespace {
+std::variant<mtd::FileWritten, mtd::ControlError> piece(std::unique_ptr<mtd::Upload> &upload, const std::string &path,
+                                                      std::uint64_t offset, std::string data, bool begin, bool end,
+                                                      bool overwrite = false) {
+    mtd::WriteFile w;
+    w.path = path;
+    w.offset = offset;
+    w.begin = begin;
+    w.end = end;
+    w.overwrite = overwrite;
+    w.data = std::move(data);
+    return mtd::writeFile(w, upload);
+}
+bool ok(const std::variant<mtd::FileWritten, mtd::ControlError> &r) {
+    return std::holds_alternative<mtd::FileWritten>(r);
+}
+std::string reason(const std::variant<mtd::FileWritten, mtd::ControlError> &r) {
+    return std::holds_alternative<mtd::ControlError>(r) ? std::get<mtd::ControlError>(r).reason : std::string();
+}
+// Names in the folder other than `keep`: a staging file left behind shows here.
+std::vector<std::string> others(const fs::path &folder, std::initializer_list<std::string> keep) {
+    std::vector<std::string> out;
+    for (const auto &e : fs::directory_iterator(folder)) {
+        const auto name = e.path().filename().string();
+        if (std::find(keep.begin(), keep.end(), name) == keep.end()) out.push_back(name);
+    }
+    return out;
 }
 } // namespace
 
@@ -203,37 +237,91 @@ TEST_CASE("Reading in pieces, and the end; a folder is not a file") {
 TEST_CASE("Writing in pieces: nothing in place until the end; an existing file only when allowed") {
     TempDir s;
     const std::string path = (s.root() / "sent.txt").string();
-    mtd::WriteFile w;
-    w.path = path;
-    w.begin = true;
-    w.data = "hello ";
-    EXPECT(std::holds_alternative<mtd::FileWritten>(mtd::writeFile(w)));
+    std::unique_ptr<mtd::Upload> u;
+    EXPECT(ok(piece(u, path, 0, "hello ", true, false)));
     EXPECT(!fs::exists(path));
-    w.begin = false;
-    w.offset = 6;
-    w.end = true;
-    w.data = "world";
-    const auto done = mtd::writeFile(w);
-    EXPECT(std::holds_alternative<mtd::FileWritten>(done) && std::get<mtd::FileWritten>(done).done);
+    const auto done = piece(u, path, 6, "world", false, true);
+    EXPECT(ok(done) && std::get<mtd::FileWritten>(done).done && std::get<mtd::FileWritten>(done).size == 11);
     EXPECT(s.read("sent.txt") == "hello world");
-    EXPECT(!fs::exists(path + ".matterm-part"));
+    EXPECT(others(s.root(), {"sent.txt"}).empty());
+    EXPECT(!u);
+    EXPECT(((fs::status(path).permissions() & fs::perms::owner_read) != fs::perms::none));
 
-    mtd::WriteFile again;
-    again.path = path;
-    again.begin = again.end = true;
-    again.data = "new";
-    const auto refused = mtd::writeFile(again);
-    EXPECT(std::holds_alternative<mtd::ControlError>(refused) &&
-           std::get<mtd::ControlError>(refused).reason == "exists");
+    EXPECT(reason(piece(u, path, 0, "new", true, true)) == "exists");
     EXPECT(s.read("sent.txt") == "hello world");
-    again.overwrite = true;
-    EXPECT(std::holds_alternative<mtd::FileWritten>(mtd::writeFile(again)));
+    EXPECT(ok(piece(u, path, 0, "new", true, true, true)));
     EXPECT(s.read("sent.txt") == "new");
-    mtd::WriteFile empty;
-    empty.path = (s.root() / "empty").string();
-    empty.begin = empty.end = true;
-    EXPECT(std::holds_alternative<mtd::FileWritten>(mtd::writeFile(empty)));
-    EXPECT(fs::exists(empty.path) && fs::file_size(empty.path) == 0);
+    const std::string empty = (s.root() / "empty").string();
+    EXPECT(ok(piece(u, empty, 0, "", true, true)));
+    EXPECT(fs::exists(empty) && fs::file_size(empty) == 0);
+    EXPECT(others(s.root(), {"sent.txt", "empty"}).empty());
+}
+
+TEST_CASE("Two uploads to the same file never mix; without overwrite only the first in place stays") {
+    TempDir s;
+    const std::string path = (s.root() / "same.txt").string();
+    std::unique_ptr<mtd::Upload> a, b;
+    EXPECT(ok(piece(a, path, 0, "AAAA", true, false)));
+    EXPECT(ok(piece(b, path, 0, "BBBB", true, false)));
+    EXPECT(a->staging != b->staging);
+    EXPECT(ok(piece(a, path, 4, "CCCC", false, true)));
+    EXPECT(s.read("same.txt") == "AAAACCCC");
+    EXPECT(reason(piece(b, path, 4, "DDDD", false, true)) == "exists"); // Created after b began.
+    EXPECT(s.read("same.txt") == "AAAACCCC");
+    EXPECT(!b);
+    EXPECT(others(s.root(), {"same.txt"}).empty()); // b's staging file went with it.
+    // With overwrite, the later one replaces it whole.
+    EXPECT(ok(piece(a, path, 0, "1111", true, false, true)));
+    EXPECT(ok(piece(b, path, 0, "2222", true, false, true)));
+    EXPECT(ok(piece(b, path, 4, "22", false, true, true)));
+    EXPECT(ok(piece(a, path, 4, "11", false, true, true)));
+    EXPECT(s.read("same.txt") == "111111");
+}
+
+TEST_CASE("A file named like a staging file, and other uploads, are never touched") {
+    TempDir s;
+    s.file("x.txt.matterm-part", "keep me");
+    s.file(".x.txt.matterm-abcdef", "me too");
+    const std::string path = (s.root() / "x.txt").string();
+    std::unique_ptr<mtd::Upload> a, b;
+    EXPECT(ok(piece(a, path, 0, "one", true, false)));
+    // Pieces that are not a's: unknown path, out of order, no begin on another connection.
+    EXPECT(!reason(piece(b, path, 3, "zzz", false, false)).empty());
+    EXPECT(!b);
+    EXPECT(!reason(piece(b, (s.root() / "y.txt").string(), 0, "y", false, true)).empty());
+    EXPECT(a && a->next == 3);
+    // A new begin on b, and b closing, leave a alone.
+    EXPECT(ok(piece(b, path, 0, "two", true, false)));
+    b.reset();
+    EXPECT(ok(piece(a, path, 3, "!", false, true)));
+    EXPECT(s.read("x.txt") == "one!");
+    EXPECT(s.read("x.txt.matterm-part") == "keep me");
+    EXPECT(s.read(".x.txt.matterm-abcdef") == "me too");
+    EXPECT(others(s.root(), {"x.txt", "x.txt.matterm-part", ".x.txt.matterm-abcdef"}).empty());
+    // A piece out of order ends the upload and removes only its own file.
+    EXPECT(ok(piece(a, path, 0, "abc", true, false, true)));
+    EXPECT(reason(piece(a, path, 7, "x", false, true, true)) == "a piece out of order");
+    EXPECT(!a);
+    EXPECT(s.read("x.txt") == "one!");
+    EXPECT(others(s.root(), {"x.txt", "x.txt.matterm-part", ".x.txt.matterm-abcdef"}).empty());
+}
+
+TEST_CASE("An upload in many pieces, and one left unfinished, which goes with its connection") {
+    TempDir s;
+    const std::string path = (s.root() / "big.bin").string();
+    std::unique_ptr<mtd::Upload> u;
+    std::string all;
+    for (int i = 0; i < 20; ++i) {
+        const std::string chunk(mtd::kMaxFileChunk, char('a' + i));
+        EXPECT(ok(piece(u, path, all.size(), chunk, i == 0, i == 19)));
+        all += chunk;
+    }
+    EXPECT(s.read("big.bin") == all);
+    EXPECT(ok(piece(u, (s.root() / "half").string(), 0, "half", true, false)));
+    EXPECT(others(s.root(), {"big.bin"}).size() == 1);
+    u.reset(); // The connection closed.
+    EXPECT(others(s.root(), {"big.bin"}).empty());
+    EXPECT(!fs::exists(s.root() / "half"));
 }
 
 TEST_CASE("Through the daemon: the owner's control connection lists, reads and writes; the web's cannot") {
@@ -266,6 +354,25 @@ TEST_CASE("Through the daemon: the owner's control connection lists, reads and w
     const auto missing = c.controlReply();
     EXPECT(missing && std::holds_alternative<mtd::ControlError>(*missing) &&
            std::get<mtd::ControlError>(*missing).code == mtd::ControlErrorCode::FileFailed);
+
+    {
+        // A file half sent when the connection closes: its staging file goes with it.
+        DaemonClient half(r.path);
+        EXPECT(half.sendControl(mtd::ControlHello{}));
+        EXPECT(half.controlReply().has_value());
+        mtd::WriteFile begun;
+        begun.path = (s.root() / "half.txt").string();
+        begun.begin = true;
+        begun.data = "half";
+        EXPECT(half.sendControl(begun));
+        const auto r1 = half.controlReply();
+        EXPECT(r1 && std::holds_alternative<mtd::FileWritten>(*r1));
+        EXPECT(others(s.root(), {"notes.txt", "from-phone.txt"}).size() == 1);
+    }
+    for (int i = 0; i < 100 && !others(s.root(), {"notes.txt", "from-phone.txt"}).empty(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    EXPECT(others(s.root(), {"notes.txt", "from-phone.txt"}).empty());
 
     DaemonClient web(r.path);
     EXPECT(web.sendControl(mtd::ExposedHello{}));

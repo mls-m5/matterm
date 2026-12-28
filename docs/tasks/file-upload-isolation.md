@@ -1,7 +1,10 @@
 # Isolate file uploads and prevent unintended truncation
 
-Status: pending implementation. Recorded at the owner's request after the repository audit.
-This document describes a fix for the owner to implement; no upload code has been changed.
+Status: done. The upload is owned by its control connection (`mtd::Upload` in
+`src/daemon/files.h`), staged in a `mkostemp` file beside the destination and published with
+`renameat2(RENAME_NOREPLACE)` (a hard link where that is missing) unless overwrite is set. No
+protocol change: the client already sends one upload at a time per connection and closes the
+connection on cancel or error. Tests: `test/daemonfiles_test.cpp`.
 
 ## Problem and evidence
 
@@ -64,16 +67,16 @@ file-listing and download code as part of this fix.
 
 ## Acceptance tests
 
-- [ ] Interleave two clients' uploads to the same destination; no bytes cross between
+- [x] Interleave two clients' uploads to the same destination; no bytes cross between
       transfers. With overwrite disabled, at most one publishes, and the other reports
       the destination conflict without altering the published file.
-- [ ] A preexisting `<destination>.matterm-part` remains byte-for-byte unchanged.
-- [ ] Uploads to different destinations remain independent.
-- [ ] A destination created after `begin` is preserved when overwrite is disabled.
-- [ ] Explicit overwrite still replaces the destination with the complete intended file.
-- [ ] Disconnect, cancel, invalid transfer references and repeated `begin` requests cannot
+- [x] A preexisting `<destination>.matterm-part` remains byte-for-byte unchanged.
+- [x] Uploads to different destinations remain independent.
+- [x] A destination created after `begin` is preserved when overwrite is disabled.
+- [x] Explicit overwrite still replaces the destination with the complete intended file.
+- [x] Disconnect, cancel, invalid transfer references and repeated `begin` requests cannot
       modify or remove another transfer's staging file or unrelated files.
-- [ ] Empty files and uploads spanning several chunks still complete correctly.
+- [x] Empty files and uploads spanning several chunks still complete correctly.
 
 Start with regression tests for the shared-file collision and unintended truncation.
 Use private temporary directories and test daemons, not the owner's live daemon or files.

@@ -670,9 +670,16 @@ Paths are absolute, at most 2048 bytes, so that a path and a piece of 8 KiB fit 
 lists the folder breadth first, folders before files in each folder, at most 10000 entries (and 2 s):
 hidden folders and `node_modules` are listed but not entered, links to folders are not followed. The
 answer is one or more `FileList` (paths relative to the resolved folder) until one has `more` = 0.
-`ReadFile` answers a piece; an empty piece at `size` is the end. `WriteFile` writes into
-`<path>.matterm-part`: `begin` (offset 0) creates it afresh and is refused with reason `exists` when the
-file is there and `overwrite` is not set; `end` moves the part into place (checked again). Errors are
+`ReadFile` answers a piece; an empty piece at `size` is the end. `WriteFile`: `begin` (offset 0) is
+refused with reason `exists` when the file is there and `overwrite` is not set; otherwise the daemon
+makes a staging file of the connection's own beside it (`.<name>.matterm-XXXXXX`, created exclusively,
+so no other file is truncated and two uploads to one file never share one). The following pieces name
+the same path at the offset where the last one ended; `end` puts the file in place, without
+`overwrite` never over a file that appeared meanwhile (an atomic no-replace rename; reason `exists`).
+One upload at a time per connection: a new `begin` drops the connection's unfinished one. A piece
+that is refused (out of order, no upload begun for that path, a write error) ends the upload, and
+closing the connection removes an unfinished upload's staging file; nothing else is removed. (Up to
+1.3.9 daemons wrote to a shared `<path>.matterm-part`; the wire format is unchanged.) Errors are
 `ControlError` code 6 `FileFailed` with the reason. Requests may be sent ahead without waiting; the
 replies come in order (the app keeps 8 pieces on the way). Only a control connection of the socket's
 owner (who can read and write the same files in a shell); an exposed (web) connection is refused (`NotControl`) and

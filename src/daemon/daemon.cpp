@@ -392,7 +392,7 @@ private:
     }
     void handle(const WriteFile &m) {
         if (!filesAllowed()) return;
-        std::visit([this](const auto &r) { reply(r); }, writeFile(m));
+        std::visit([this](const auto &r) { reply(r); }, writeFile(m, upload_));
     }
     void handle(const GetSessionDetails &m) {
         if (mode_ != Mode::Control || d_.config.version.format != 1 ||
@@ -696,6 +696,8 @@ private:
     Mode mode_ = Mode::Unknown;
     std::uint16_t peerVersion_ = 2; // What the client said in its hello; below 3 it gets no names.
     bool counted_ = false;
+    // The file this connection is sending (WriteFile, 1.3.8): its staging file goes with the connection.
+    std::unique_ptr<Upload> upload_;
     bool exposedAttach_ = false;
     bool handingOver_ = false; // After HandOverReady: records, not frames.
     bool writing_ = false;

@@ -9,6 +9,7 @@
 #include <chrono>
 #include <climits>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <dirent.h>
@@ -168,51 +169,120 @@ std::variant<FileData, ControlError> readFile(const ReadFile &request) {
     return data;
 }
 
-std::variant<FileWritten, ControlError> writeFile(const WriteFile &request) {
-    const std::string part = request.path + ".matterm-part";
-    struct stat st {};
-    const auto exists = [&] {
-        return ::lstat(request.path.c_str(), &st) == 0;
-    };
-    if (request.begin && !request.overwrite && exists()) {
-        return ControlError{ControlErrorCode::FileFailed, "exists"};
+Upload::~Upload() {
+    if (!staging.empty()) {
+        ::unlink(staging.c_str());
     }
-    const int flags = O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | (request.begin ? O_CREAT | O_TRUNC : 0);
-    const Fd fd(::open(part.c_str(), flags, 0644));
-    if (fd.get() < 0) {
-        return failed(request.begin ? "cannot create" : "cannot write", part);
+}
+
+namespace {
+
+// The mode a file created with 0644 would have had: the staging file is made 0600 by mkstemp.
+mode_t createdMode() {
+    static const mode_t mode = [] {
+        const mode_t mask = ::umask(022);
+        ::umask(mask);
+        return mode_t(0644) & ~mask;
+    }();
+    return mode;
+}
+
+// `from` to `to` unless `to` exists, in one step: EEXIST when it does.
+int renameNoReplace(const std::string &from, const std::string &to) {
+#if defined(__linux__) && defined(RENAME_NOREPLACE)
+    if (::renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0) {
+        return 0;
     }
-    if (::fstat(fd.get(), &st) != 0 || !S_ISREG(st.st_mode)) {
-        return notAFile(part);
+    if (errno != EINVAL && errno != ENOSYS) {
+        return -1;
+    }
+#endif
+    // A file system without it: a hard link fails when the name is taken.
+    if (::link(from.c_str(), to.c_str()) != 0) {
+        return -1;
+    }
+    ::unlink(from.c_str());
+    return 0;
+}
+
+} // namespace
+
+std::variant<FileWritten, ControlError> writeFile(const WriteFile &request, std::unique_ptr<Upload> &upload) {
+    if (request.begin) {
+        upload.reset(); // This connection's earlier upload, if it never ended: its own file goes.
+        if (request.offset != 0) {
+            return ControlError{ControlErrorCode::FileFailed, "a file starts at offset 0"};
+        }
+        struct stat st {};
+        if (!request.overwrite && ::lstat(request.path.c_str(), &st) == 0) {
+            return ControlError{ControlErrorCode::FileFailed, "exists"};
+        }
+        const auto slash = request.path.rfind('/');
+        const std::string base = slash == std::string::npos ? std::string() : request.path.substr(slash + 1);
+        if (slash == std::string::npos || base.empty()) {
+            return notAFile(request.path);
+        }
+        std::string staging = request.path.substr(0, slash + 1) + "." +
+                              std::string(protocol::utf8Prefix(base, 200)) + ".matterm-XXXXXX";
+        const int fd = ::mkostemp(staging.data(), O_CLOEXEC);
+        if (fd < 0) {
+            return failed("cannot create", request.path);
+        }
+        auto fresh = std::make_unique<Upload>();
+        fresh->path = request.path;
+        fresh->staging = std::move(staging);
+        fresh->fd = Fd(fd);
+        fresh->overwrite = request.overwrite;
+        if (::fchmod(fd, createdMode()) != 0) {
+            return failed("cannot create", request.path); // `fresh` removes its file.
+        }
+        upload = std::move(fresh);
+    }
+    else if (!upload || upload->path != request.path) {
+        // Nothing of this connection's to go on with: no other file is touched.
+        return ControlError{ControlErrorCode::FileFailed, "no file is being sent to " +
+                                                              std::string(protocol::utf8Prefix(request.path, 200))};
+    }
+    Upload &u = *upload;
+    if (request.offset != u.next) {
+        upload.reset();
+        return ControlError{ControlErrorCode::FileFailed, "a piece out of order"};
     }
     std::size_t written = 0;
     while (written < request.data.size()) {
-        const auto n = ::pwrite(fd.get(), request.data.data() + written, request.data.size() - written,
+        const auto n = ::pwrite(u.fd.get(), request.data.data() + written, request.data.size() - written,
                                 off_t(request.offset + written));
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
             }
-            return failed("cannot write", part);
+            auto error = failed("cannot write", u.path);
+            upload.reset();
+            return error;
         }
         written += std::size_t(n);
     }
-    if (::fstat(fd.get(), &st) != 0) {
-        return failed("cannot write", part);
-    }
+    u.next += written;
     FileWritten reply;
-    reply.size = std::uint64_t(st.st_size);
+    reply.size = u.next;
     if (request.end) {
-        if (::fsync(fd.get()) != 0) {
-            return failed("cannot write", part);
+        if (::fsync(u.fd.get()) != 0) {
+            auto error = failed("cannot write", u.path);
+            upload.reset();
+            return error;
         }
-        struct stat other {};
-        if (!request.overwrite && ::lstat(request.path.c_str(), &other) == 0) {
-            return ControlError{ControlErrorCode::FileFailed, "exists"};
+        const int moved = u.overwrite ? ::rename(u.staging.c_str(), u.path.c_str())
+                                      : renameNoReplace(u.staging, u.path);
+        if (moved != 0) {
+            const int why = errno;
+            upload.reset();
+            if (why == EEXIST) {
+                return ControlError{ControlErrorCode::FileFailed, "exists"};
+            }
+            return failed("cannot put in place", request.path, why);
         }
-        if (::rename(part.c_str(), request.path.c_str()) != 0) {
-            return failed("cannot put in place", request.path);
-        }
+        u.staging.clear(); // In place: nothing to remove.
+        upload.reset();
         reply.done = true;
     }
     return reply;
