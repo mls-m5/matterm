@@ -94,6 +94,37 @@ std::optional<SessionSnapshot> captureSession(const Workspace<Pane> &workspace,
     return s.valid() ? std::optional<SessionSnapshot>(std::move(s)) : std::nullopt;
 }
 
+// One tab alone, as a snapshot of its own (a detached tab's layout). Unlike captureSession it
+// does not depend on the other tabs: a window may hold more tabs and panes than one snapshot
+// may, and a tab never more than its own limit.
+template <class Pane, class Describe>
+std::optional<SessionSnapshot> captureTab(const Workspace<Pane> &workspace,
+                                          std::size_t index,
+                                          const std::string &name,
+                                          std::int64_t now,
+                                          Describe &&describe) {
+    const auto *live = workspace.tab(index);
+    if (!live || live->tree.empty()) return std::nullopt;
+    using NodePtr = std::unique_ptr<SavedNode>;
+    SessionSnapshot s;
+    s.name = name;
+    s.saved = now;
+    s.active = 0;
+    SavedTab tab;
+    tab.root = live->tree.template fold<NodePtr>(
+        [&describe](PaneId id, const Pane &pane) { return SavedNode::leafOf(describe(id, pane)); },
+        [](SplitDirection direction, double ratio, NodePtr a, NodePtr b) {
+            const int permille = std::clamp(int(ratio * 1000.0 + 0.5), 1, 999);
+            return SavedNode::split(direction, permille, std::move(a), std::move(b));
+        });
+    tab.title = SessionSnapshot::cleanTitle(workspace.userTitle(index));
+    const auto ids = live->tree.ids();
+    const auto at = std::find(ids.begin(), ids.end(), live->tree.focus());
+    tab.focus = at == ids.end() ? 0 : std::size_t(at - ids.begin());
+    s.tabs.push_back(std::move(tab));
+    return s.valid() ? std::optional<SessionSnapshot>(std::move(s)) : std::nullopt;
+}
+
 struct RestoredPane {
     PaneId id = 0;
     const SavedPane *saved = nullptr; // Into the snapshot: it must outlive its use.

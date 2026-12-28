@@ -254,4 +254,31 @@ TEST_CASE("A user title wins over the program's title in the strip; empty clears
     EXPECT(!r.space.setUserTitle(5, "x"));
 }
 
+
+TEST_CASE("A tab is captured alone even when the window holds more than one snapshot may") {
+    Rig a;
+    for (int i = 0; i < 20; ++i) {
+        a.next = "/t" + std::to_string(i);
+        a.space.apply(Command::NewTab);
+    }
+    a.space.setUserTitle(17, "agent");
+    a.space.apply(Command::SelectTab, 17);
+    a.next = "/t17b";
+    a.space.apply(Command::SplitStacked);
+    const auto describe = [](PaneId, const Pane &p) { return at(p.cwd); };
+    // The whole window is over the limits of one snapshot (16 tabs).
+    EXPECT(!captureSession(a.space, "s", 1, describe).has_value());
+    const auto tab = captureTab(a.space, 17, "s", 1, describe);
+    EXPECT(tab.has_value());
+    EXPECT(tab->valid());
+    EXPECT_EQ(tab->tabs.size(), std::size_t(1));
+    EXPECT_EQ(tab->active, std::size_t(0));
+    EXPECT_EQ(tab->tabs[0].title, std::string("agent"));
+    EXPECT_EQ(tab->tabs[0].focus, std::size_t(1)); // The lower pane, made last.
+    EXPECT(!tab->tabs[0].root->leaf);
+    EXPECT_EQ(tab->tabs[0].root->first->pane.cwd, std::string("/t17"));
+    EXPECT_EQ(tab->tabs[0].root->second->pane.cwd, std::string("/t17b"));
+    EXPECT(!captureTab(a.space, 20, "s", 1, describe).has_value());
+}
+
 TEST_SUIT_END

@@ -1645,8 +1645,10 @@ int runPtyFrontend(const char *font,
             const auto pending = wv.pendingClose();
             wv.answerClose(CloseAnswer::Cancel);
             // Recheck the exact dialog target, not whatever was focused later.
-            if (!pending || !canDetachClose(*pending))
+            if (!pending || !canDetachClose(*pending)) {
+                notify("not detached: a terminal there is not kept by the daemon");
                 return;
+            }
             if (pending->scope == CloseScope::Window) {
                 id = daemonaction::quitKeep;
             }
@@ -2157,8 +2159,10 @@ int runPtyFrontend(const char *font,
         }
         else if (id == daemonaction::detachTab) {
             const auto *tab = workspace.activeTab();
-            auto snapshot = captureSession(
-                workspace, "layout", std::int64_t(std::time(nullptr)), [&](PaneId, const NativePane &pane) {
+            // This tab alone: the window may hold more tabs and terminals than one layout may.
+            auto snapshot = captureTab(
+                workspace, workspace.activeIndex(), "layout", std::int64_t(std::time(nullptr)),
+                [&](PaneId, const NativePane &pane) {
                     SavedPane saved;
                     const auto state = paneState(const_cast<NativePane &>(pane));
                     saved.cwd = state.cwd;
@@ -2169,15 +2173,11 @@ int runPtyFrontend(const char *font,
                     }
                     return saved;
                 });
-            if (!tab || !snapshot || snapshot->active >= snapshot->tabs.size()) {
-                notify("nothing to detach");
+            if (!tab || !snapshot) {
+                notify("tab not detached: its layout cannot be saved");
             }
             else {
-                // Only the active tab; named after its title, a free name when it is taken.
-                SavedTab only = std::move(snapshot->tabs[snapshot->active]);
-                snapshot->tabs.clear();
-                snapshot->tabs.push_back(std::move(only));
-                snapshot->active = 0;
+                // Named after its title, a free name when it is taken.
                 const std::string title = workspace.userTitle(workspace.activeIndex());
                 std::string base = SessionPolicy("layout").suggestion(title); // The tab's name as a file name.
                 if (title.empty()) {
@@ -2396,9 +2396,13 @@ int runPtyFrontend(const char *font,
             }
         }
         else if (id == daemonaction::quitKeep) {
+            // Each tab a layout of its own, captured one by one: the window may hold more tabs
+            // and terminals than one snapshot may. Nothing is written before all are captured.
             bool allIdentified = true;
-            auto snapshot = captureSession(
-                workspace, "layout", std::int64_t(std::time(nullptr)), [&](PaneId, const NativePane &pane) {
+            const auto now = std::int64_t(std::time(nullptr));
+            std::vector<SavedTab> tabs;
+            for (std::size_t index = 0; index < workspace.tabCount(); ++index) {
+                auto one = captureTab(workspace, index, "layout", now, [&](PaneId, const NativePane &pane) {
                     SavedPane saved;
                     const auto state = paneState(const_cast<NativePane &>(pane));
                     saved.cwd = state.cwd;
@@ -2409,11 +2413,18 @@ int runPtyFrontend(const char *font,
                         allIdentified = false;
                     return saved;
                 });
-            if (!snapshot || !allIdentified) {
-                notify("layouts not saved: a terminal has no reusable daemon session");
-                return;
+                if (!allIdentified) {
+                    notify("layouts not saved: a terminal has no reusable daemon session; window remains open");
+                    return;
+                }
+                if (!one) {
+                    notify("layouts not saved: tab " + std::to_string(index + 1) +
+                           " cannot be saved; window remains open");
+                    return;
+                }
+                tabs.push_back(std::move(one->tabs.front()));
             }
-            for (auto &tab : snapshot->tabs) {
+            for (auto &tab : tabs) {
                 const std::string base = tab.title.empty() ? "layout" : SessionPolicy("layout").suggestion(tab.title);
                 std::string name;
                 for (int n = 1; n <= 9999; ++n) {
@@ -2437,7 +2448,7 @@ int runPtyFrontend(const char *font,
                 }
                 SessionSnapshot one;
                 one.name = name;
-                one.saved = snapshot->saved;
+                one.saved = now;
                 one.active = 0;
                 one.tabs.push_back(std::move(tab));
                 std::string error;
