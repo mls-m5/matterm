@@ -30,6 +30,8 @@
 #include <thread>
 #include <unistd.h>
 
+extern char **environ;
+
 namespace mtd {
 namespace net = boost::asio;
 using stream = net::local::stream_protocol;
@@ -38,6 +40,26 @@ using Clock = std::chrono::steady_clock;
 namespace {
 protocol::Time timeNow() {
     return std::chrono::duration_cast<protocol::Time>(Clock::now().time_since_epoch());
+}
+
+// The names of the daemon's own environment that a new terminal inherits (see below).
+std::vector<std::string> inheritedEnvironment() {
+    static const char *const dropped[] = {
+        "SSH_TTY", "SSH_ORIGINAL_COMMAND", "WINDOWID", "DESKTOP_STARTUP_ID", "XDG_ACTIVATION_TOKEN",
+        "TMUX", "TMUX_PANE", "STY", "VTE_VERSION", "GNOME_TERMINAL_SCREEN", "GNOME_TERMINAL_SERVICE",
+        "KONSOLE_VERSION", "KONSOLE_DBUS_SERVICE", "KONSOLE_DBUS_SESSION", "KONSOLE_DBUS_WINDOW",
+        "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERMINAL_EMULATOR", "KITTY_WINDOW_ID", "KITTY_PID",
+        "ALACRITTY_WINDOW_ID", "WEZTERM_PANE", "WT_SESSION", "MATTERM_SESSION", "SHLVL", "OLDPWD", "PWD", "_"};
+    std::vector<std::string> names;
+    for (char **entry = environ; entry && *entry; ++entry) {
+        const std::string_view text = *entry;
+        const std::string name(text.substr(0, text.find('=')));
+        if (name.empty() || std::find(std::begin(dropped), std::end(dropped), name) != std::end(dropped)) {
+            continue;
+        }
+        names.push_back(name);
+    }
+    return names;
 }
 constexpr std::size_t kMaxQueueBytes = 524288;
 constexpr std::size_t kMaxQueueMessages = 1024;
@@ -54,9 +76,11 @@ DaemonConfig defaultConfig() {
     c.registry.maxDetachedSessions = 64;
     c.registry.detachedTimeout = protocol::Time(0);
     c.registry.extraFeatures = protocol::featureDaemon;
-    c.process.environmentAllowList = {"HOME",   "USER",  "LOGNAME", "PATH",   "SHELL",           "LANG",
-                                      "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM", "SSH_AUTH_SOCK",
-                                      "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY"};
+    // The terminals get the daemon's whole environment, as a terminal window gives its own to its
+    // shell: the desktop session's (D-Bus, XAUTHORITY, XDG_*, PipeWire, ...) is what graphical
+    // and VR programs need. Left out: what only describes the program that started the daemon
+    // (its terminal, its window, a startup token). The daemon runs as its owner, for its owner.
+    c.process.environmentAllowList = inheritedEnvironment();
     const char *shell = std::getenv("SHELL");
     c.process.arguments = {shell && *shell ? shell : "/bin/sh"};
     return c;

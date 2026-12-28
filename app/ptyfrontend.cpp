@@ -957,7 +957,12 @@ int runPtyFrontend(const char *font,
             action();
         }
         catch (const std::exception &error) {
+            // Said in the window, not only in its title (easy to miss with the own title bar).
             linkError = error.what();
+            std::fprintf(stderr, "matterm: %s\n", error.what());
+            wv.pushLayer(std::make_unique<ui::ConfirmDialog>(
+                std::string("Something went wrong: ") + error.what(),
+                std::vector<ui::ConfirmDialog::Button>{{"OK", daemonaction::attachCancel}}, 0, 0));
         }
     };
 
@@ -1028,6 +1033,16 @@ int runPtyFrontend(const char *font,
     }
     const auto notify = [&](const std::string &text) {
         linkError = text; // Shown in the window title, like the other errors of the app.
+        if (!text.empty()) {
+            std::fprintf(stderr, "matterm: %s\n", text.c_str());
+        }
+    };
+    // A refusal the owner must see (a close or detach that did not happen): in a dialog too,
+    // since the window's title is easy to miss.
+    const auto alert = [&](const std::string &text) {
+        notify(text);
+        wv.pushLayer(std::make_unique<ui::ConfirmDialog>(
+            text, std::vector<ui::ConfirmDialog::Button>{{"OK", daemonaction::attachCancel}}, 0, 0));
     };
     // The settings file (docs/tasks/settings.md): read now, looked at about
     // once a second, reloaded when it changed. It belongs to this computer,
@@ -1645,16 +1660,25 @@ int runPtyFrontend(const char *font,
         graphicsOffered = open;
         return true;
     };
+    // MATTERM_DEBUG_ACTIONS=1: every action of a dialog, the palette or a shortcut on stderr.
+    static const bool debugActions = std::getenv("MATTERM_DEBUG_ACTIONS") != nullptr;
     const auto handleAction = [&](const std::string &action) {
+        if (debugActions) {
+            std::fprintf(stderr, "[action] %s\n", action.c_str());
+        }
         const auto colon = action.find(':');
         std::string id = action.substr(0, colon);
         const std::string argument = colon == std::string::npos ? std::string() : action.substr(colon + 1);
         if (id == "close.detach") {
             const auto pending = wv.pendingClose();
             wv.answerClose(CloseAnswer::Cancel);
+            if (debugActions) {
+                std::fprintf(stderr, "[action] close.detach: pending=%d scope=%d detachable=%d\n", int(bool(pending)),
+                             pending ? int(pending->scope) : -1, pending ? int(canDetachClose(*pending)) : -1);
+            }
             // Recheck the exact dialog target, not whatever was focused later.
             if (!pending || !canDetachClose(*pending)) {
-                notify("not detached: a terminal there is not kept by the daemon");
+                alert("not detached: a terminal there is not kept by the daemon");
                 return;
             }
             if (pending->scope == CloseScope::Window) {
@@ -2182,7 +2206,7 @@ int runPtyFrontend(const char *font,
                     return saved;
                 });
             if (!tab || !snapshot) {
-                notify("tab not detached: its layout cannot be saved");
+                alert("tab not detached: its layout cannot be saved");
             }
             else {
                 // Named after its title, a free name when it is taken.
@@ -2198,7 +2222,7 @@ int runPtyFrontend(const char *font,
                 snapshot->name = name;
                 std::string error;
                 if (!layoutFiles.save(*snapshot, &error)) {
-                    notify("layout not saved: " + error);
+                    alert("layout not saved: " + error);
                 }
                 else {
                     // The terminals stay in the daemon; the tab goes.
@@ -2385,7 +2409,10 @@ int runPtyFrontend(const char *font,
         else if (id == daemonaction::detachPane || id == daemonaction::movePane) {
             const PaneId focusedId = workspace.focusedPaneId();
             NativePane *focusedPane = workspace.focusedPane();
-            if (focusedPane && focusedPane->daemon && !focusedPane->daemon->sessionId().empty()) {
+            if (!focusedPane || !focusedPane->daemon || focusedPane->daemon->sessionId().empty()) {
+                alert("not detached: this terminal is not one the daemon keeps");
+            }
+            else {
                 const std::string sessionId = focusedPane->daemon->sessionId();
                 if (id == daemonaction::movePane && !attachSession(sessionId)) {
                     // No room: the pane stays where it is.
@@ -2422,11 +2449,11 @@ int runPtyFrontend(const char *font,
                     return saved;
                 });
                 if (!allIdentified) {
-                    notify("layouts not saved: a terminal has no reusable daemon session; window remains open");
+                    alert("layouts not saved: a terminal has no reusable daemon session; window remains open");
                     return;
                 }
                 if (!one) {
-                    notify("layouts not saved: tab " + std::to_string(index + 1) +
+                    alert("layouts not saved: tab " + std::to_string(index + 1) +
                            " cannot be saved; window remains open");
                     return;
                 }
@@ -2442,7 +2469,7 @@ int runPtyFrontend(const char *font,
                     const auto status = std::filesystem::symlink_status(
                         std::filesystem::path(layoutFiles.directory()) / (candidate + ".json"), ec);
                     if (ec && ec != std::errc::no_such_file_or_directory) {
-                        notify("layouts not saved: " + ec.message());
+                        alert("layouts not saved: " + ec.message());
                         return;
                     }
                     if (status.type() == std::filesystem::file_type::not_found) {
@@ -2451,7 +2478,7 @@ int runPtyFrontend(const char *font,
                     }
                 }
                 if (name.empty()) {
-                    notify("layouts not saved: no free layout name");
+                    alert("layouts not saved: no free layout name");
                     return;
                 }
                 SessionSnapshot one;
@@ -2461,7 +2488,7 @@ int runPtyFrontend(const char *font,
                 one.tabs.push_back(std::move(tab));
                 std::string error;
                 if (!layoutFiles.save(one, &error)) {
-                    notify("layouts not saved: " + error + "; window remains open");
+                    alert("layouts not saved: " + error + "; window remains open");
                     return;
                 }
             }
@@ -2939,8 +2966,10 @@ int runPtyFrontend(const char *font,
             ask();
             workspace.focusPane(smokeOtherPane); // Confirmation must retain its
                                                  // original target.
-            wv.closeLayers();
-            handleAction("close.detach");
+            // The dialog's own Detach button, as the owner presses it: from Cancel
+            // (Enter's first choice) one to the left, then Enter.
+            afterLayout(wv.key({keys::Left, false, false, false}, std::int64_t(SDL_GetTicks64())));
+            afterLayout(wv.key({keys::Enter, false, false, false}, std::int64_t(SDL_GetTicks64())));
             expectThat(running && workspace.pane(smokeOtherPane) &&
                            workspace.tabCount() == (tab ? 1u : 2u),
                        "scoped detach preserves the unrelated tab and window");

@@ -5,7 +5,9 @@ import os, subprocess, sys, tempfile, shutil, re
 
 attach, daemon = sys.argv[1], sys.argv[2]
 runtime = tempfile.mkdtemp(prefix="mta")
-env = dict(os.environ, XDG_RUNTIME_DIR=runtime)
+env = dict(os.environ, XDG_RUNTIME_DIR=runtime,
+           # The desktop session's environment reaches the terminals; the starter's own terminal not.
+           DBUS_SESSION_BUS_ADDRESS="unix:path=/matterm-test-bus", SSH_TTY="/dev/pts/matterm-test")
 ok = True
 
 def check(cond, what):
@@ -81,7 +83,8 @@ try:
     work = tempfile.mkdtemp(prefix="mtw")
     marker = os.path.join(work, "id")
     new = run(attach, "--new", "--detached", "--name", "pis-app-main", "--cwd", work, "--",
-              "/bin/sh", "-c", "echo \"$MATTERM_SESSION\" > " + marker + "; exec sleep 60")
+              "/bin/sh", "-c", "echo \"$MATTERM_SESSION\" > " + marker +
+              "; echo \"$DBUS_SESSION_BUS_ADDRESS|$SSH_TTY\" > " + marker + ".env; exec sleep 60")
     check(new.returncode == 0 and new.stdout == "", "--new --detached starts a terminal and exits 0: " + new.stderr)
     dup = run(attach, "--new", "--detached", "--name", "pis-app-main", "--", "sleep", "60")
     check(dup.returncode == 1 and "already runs" in dup.stderr, "a name that runs already is refused")
@@ -106,6 +109,8 @@ try:
         check(alive, "the pid is a process that runs")
         time.sleep(0.3)
         check(open(marker).read().strip() == t["id"], "MATTERM_SESSION in the terminal is its id")
+        seen = open(marker + ".env").read().strip()
+        check(seen == "unix:path=/matterm-test-bus|", "the terminal has the session's D-Bus and no SSH_TTY: " + seen)
     check("pis-app-main\n" in run(attach, "--list", "--names").stdout, "--list --names: one name per line")
     nobody = subprocess.run([attach, "--attach", "nobody"], env=env, capture_output=True, text=True,
                             stdin=subprocess.DEVNULL, timeout=30)
