@@ -268,7 +268,7 @@ void setTitle(const std::string &title) {
     if (gApp) {
         gApp->title = title;
     }
-    EM_ASM({ document.title = UTF8ToString($0); }, title.c_str());
+    EM_ASM({ window.mattermHostApi.setTitle(UTF8ToString($0)); }, title.c_str());
 }
 
 void copyToClipboard(const std::string &text) {
@@ -1640,22 +1640,22 @@ void startDemoPane(WebPane &pane) {
     fakeos::Config pretend;
     pretend.columns = config.columns;
     pretend.rows = config.rows;
-    // ?nointro skips the intro animation.
-    pretend.intro =
-        EM_ASM_INT({
-            return new URLSearchParams(location.search).has("nointro") ? 0 : 1;
-        }) != 0;
-    // ?cmd=... is typed at the first prompt (printable text only).
-    for (const char c : queryParam("cmd").substr(0, 200)) {
+    // ?nointro skips the intro animation; a page may skip it by default
+    // (window.mattermStartOptions, docs/PAGE_API.md), and ?intro brings it back.
+    pretend.intro = EM_ASM_INT({ return window.mattermHostApi.startFlag("intro") ? 1 : 0; }) != 0;
+    // ?cmd=... is typed at the first prompt (printable text only); without
+    // it, the page's start command.
+    const auto startCommand = takeJsString(
+        EM_ASM_PTR({ return stringToNewUTF8(window.mattermHostApi.startCommand()); }));
+    for (const char c : startCommand.substr(0, 200)) {
         if ((unsigned char)c >= 0x20 && c != 0x7f) {
             pretend.startCommand += c;
         }
     }
     // Program output appears at a pace (any key shows the rest); ?noreveal
     // prints it at once.
-    pretend.revealCharsPerSecond = EM_ASM_INT({
-        return new URLSearchParams(location.search).has("noreveal") ? 0 : 1250;
-    });
+    pretend.revealCharsPerSecond =
+        EM_ASM_INT({ return window.mattermHostApi.startFlag("reveal") ? 1250 : 0; });
     // Pips: off unless ?sound=1; the `sound on` command turns them on, and
     // login.js plays them with WebAudio after a user gesture.
     pretend.sound =
@@ -1715,14 +1715,20 @@ void startDemoPane(WebPane &pane) {
     // through matterm_editor_event. Only in a build with medit
     // (MATTERM_MEDIT_DIR).
     auto *raw = &pane;
-    pretend.editor.open = [raw](const std::string &path, const std::string &text) {
+    pretend.editor.open = [raw](const std::string &path,
+                                const std::string &text,
+                                const std::string &keymap) {
         if (raw->editor != 0) {
             EM_ASM({ window.mattermEditors.gone($0); }, raw->editor);
         }
         raw->editor = EM_ASM_INT(
-            { return window.mattermEditors.cover(UTF8ToString($0), UTF8ToString($1)); },
+            {
+                return window.mattermEditors.cover(UTF8ToString($0), UTF8ToString($1),
+                                                   UTF8ToString($2));
+            },
             path.c_str(),
-            text.c_str());
+            text.c_str(),
+            keymap.c_str());
         raw->editorCover = raw->editor != 0;
         if (gApp) {
             gApp->lastSignature.reset();
@@ -1930,7 +1936,7 @@ bool restoreLayout(App &app, const LayoutSnapshot &snapshot) {
 void showTitle(App &app, const std::string &wanted) {
     if (wanted != app.shownTitle) {
         app.shownTitle = wanted;
-        EM_ASM({ document.title = UTF8ToString($0); }, wanted.c_str());
+        EM_ASM({ window.mattermHostApi.setTitle(UTF8ToString($0)); }, wanted.c_str());
     }
 }
 
@@ -2561,13 +2567,15 @@ extern "C" EMSCRIPTEN_KEEPALIVE char *matterm_host_read(int demo, const char *pa
     return copy;
 }
 
-// Writes (`remove` 0) or removes (1) a file in every demo pane's pretend
-// system, as the user, creating missing directories when writing: the page's
-// files stay the same everywhere. Returns null, or why it failed (the first
-// pane's reason).
-extern "C" EMSCRIPTEN_KEEPALIVE const char *matterm_host_file(int remove,
+// In every demo pane's pretend system, as the user: `op` 0 writes `data`
+// (creating missing directories) and then, with `mode` >= 0, sets its
+// permissions; 1 removes the file or directory; 2 sets the permissions only
+// (0755: `./a.out` runs). The page's files stay the same everywhere. Returns
+// null, or why it failed (the first pane's reason).
+extern "C" EMSCRIPTEN_KEEPALIVE const char *matterm_host_file(int op,
                                                              const char *path,
-                                                             const char *data) {
+                                                             const char *data,
+                                                             int mode) {
     if (!gApp || !path) {
         return "no pretend system";
     }
@@ -2578,8 +2586,13 @@ extern "C" EMSCRIPTEN_KEEPALIVE const char *matterm_host_file(int remove,
             return;
         }
         auto &system = pane.pretend->system();
-        const auto e = remove ? system.hostRemove(path)
-                              : system.hostWrite(path, data ? data : "");
+        using Error = fakeos::VirtualFs::Error;
+        auto e = op == 1   ? system.hostRemove(path)
+                 : op == 2 ? Error::None
+                           : system.hostWrite(path, data ? data : "");
+        if (e == Error::None && op != 1 && mode >= 0) {
+            e = system.hostChmod(path, std::uint16_t(mode & 0777));
+        }
         if (!any) {
             failed = e == fakeos::VirtualFs::Error::None ? nullptr
                                                          : fakeos::VirtualFs::message(e);
@@ -2736,8 +2749,12 @@ int main() {
     // touchTap and drags are gestures, so SDL must not also fake a mouse.
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     app.fontCss = app.pendingFontCss = loadFontSize();
+    // SDL sets the page's title to the window's: the page's own, when it keeps
+    // it (window.mattermStartOptions.title false).
+    const auto windowTitle =
+        takeJsString(EM_ASM_PTR({ return stringToNewUTF8(window.mattermHostApi.windowTitle()); }));
     app.window =
-        SDL_CreateWindow("matterm",
+        SDL_CreateWindow(windowTitle.c_str(),
                          SDL_WINDOWPOS_CENTERED,
                          SDL_WINDOWPOS_CENTERED,
                          960,

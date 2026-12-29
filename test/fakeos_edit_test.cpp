@@ -10,7 +10,7 @@ namespace {
 // A host that provides the editor and records what the system asks of it.
 struct Host {
     struct Opened {
-        std::string path, text;
+        std::string path, text, keymap;
     };
     std::vector<Opened> opened;
     int closed = 0;
@@ -21,8 +21,9 @@ fakeos::Config withEditor(Host &host, bool enabled = true) {
     c.seed = 7;
     c.intro = false;
     if (enabled) {
-        c.editor.open = [&host](const std::string &path, const std::string &text) {
-            host.opened.push_back({path, text});
+        c.editor.open = [&host](const std::string &path, const std::string &text,
+                                const std::string &keymap) {
+            host.opened.push_back({path, text, keymap});
         };
         c.editor.close = [&host] { ++host.closed; };
     }
@@ -137,17 +138,33 @@ TEST_CASE("q in the terminal leaves and closes the editor") {
     EXPECT_EQ(pc.last(), kPrompt);
 }
 
-TEST_CASE("vim and nano point to edit where there is an editor") {
+TEST_CASE("vim and vi open medit with vim's keys, nano without, and say so") {
     Host host;
     Pc pc(withEditor(host));
     pc.run("vim notes.txt");
-    EXPECT(pc.shows("No vim here, but edit FILE opens an editor"));
-    EXPECT(!pc.shows("There is no editor here"));
+    pc.advance(100);
+    EXPECT_EQ(host.opened.size(), std::size_t(1));
+    EXPECT_EQ(host.opened.at(0).keymap, std::string("vim"));
+    pc.apply(pc.sys.editorClosed(""));
+    pc.advance(100);
+    EXPECT(pc.shows("There is no vim here: this is medit, with vim's keys"));
+    pc.run("nano notes.txt");
+    pc.advance(100);
+    EXPECT_EQ(host.opened.size(), std::size_t(2));
+    EXPECT_EQ(host.opened.at(1).keymap, std::string());
+    EXPECT_EQ(host.opened.at(0).path, std::string("/home/guest/notes.txt"));
+    pc.apply(pc.sys.editorClosed(""));
+    pc.advance(100);
+    pc.run("medit notes.txt");
+    pc.advance(100);
+    EXPECT_EQ(host.opened.size(), std::size_t(3));
+    EXPECT_EQ(host.opened.at(2).keymap, std::string());
     Host none;
     Pc plain(withEditor(none, false));
-    plain.run("nano notes.txt");
+    plain.run("medit notes.txt");
+    EXPECT(plain.shows("command not found"));
+    plain.run("vim notes.txt");
     EXPECT(plain.shows("There is no editor here"));
-    EXPECT(!plain.shows("edit FILE"));
 }
 
 TEST_SUIT_END

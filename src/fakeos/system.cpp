@@ -1112,6 +1112,10 @@ VirtualFs::Error System::hostWrite(const std::string &path,
     return world_.fs.write(absolute, data, world_.user, world_.unixNow());
 }
 
+VirtualFs::Error System::hostChmod(const std::string &path, std::uint16_t mode) {
+    return world_.fs.chmod(world_.path(path), world_.user, mode);
+}
+
 VirtualFs::Error System::hostRemove(const std::string &path) {
     return world_.fs.remove(world_.path(path), world_.user, true);
 }

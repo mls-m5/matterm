@@ -15,13 +15,16 @@ const check = (name, ok, detail) => {
 function hostPage(withLocation) {
   window.hostLog = [];
   window.mattermHost = {
-    commands: [{ name: 'greet', summary: 'says hello' }, { name: 'ask', summary: 'reads a line' },
+    commands: [{ name: 'c++', summary: 'a compiler' }, { name: 'greet', summary: 'says hello' }, { name: 'ask', summary: 'reads a line' },
                { name: 'spin', summary: 'runs until Ctrl-C' }, { name: 'fail', summary: 'prints a location' }],
     files: [{ path: 'examples/hello.msp', data: 'print "hi"\nprint "there"\n' }],
     start(run) {
       window.hostLog.push({ args: run.args, cwd: run.cwd, columns: run.columns, rows: run.rows });
       const name = run.args[0];
-      if (name === 'greet') {
+      if (name === 'c++') {
+        run.write('built ' + run.args.slice(1).join(' ') + '\n');
+        run.exit(0);
+      } else if (name === 'greet') {
         run.write('hello ' + run.args.slice(1).join(' ') + '\n');
         run.write('file: ' + JSON.stringify(run.read('examples/hello.msp')) + '\n');
         run.exit(3);
@@ -117,6 +120,40 @@ function hostPage(withLocation) {
   const removed = await page.evaluate(() => [window.matterm.removeFile('notes'), window.matterm.readFile('notes/new.msp')]);
   check('the page removes files', removed[0] === null && removed[1] === null, JSON.stringify(removed));
 
+  // A compiler writes a program; ./a.out runs it once it may be run.
+  const made = await page.evaluate(() => window.matterm.writeFile('a.out', '#!builtin host c++ --run a.out\n', { mode: 0o644 }));
+  await type(page, 'clear\n');
+  await type(page, './a.out x\n');
+  screen = await text(page);
+  check('a file written without x does not run', made === null && screen.includes('Permission denied'), JSON.stringify(screen.slice(-200)));
+  const chmodded = await page.evaluate(() => window.matterm.chmod('a.out', 0o755));
+  await type(page, './a.out x\n');
+  await type(page, 'chmod -x a.out; ./a.out; chmod +x a.out\n');
+  screen = await text(page);
+  check('matterm.chmod makes it run as the page\'s command, with its arguments', chmodded === null &&
+    screen.includes('built --run a.out x'), JSON.stringify(screen.slice(-300)));
+  await type(page, 'c++ -O2 main.cpp\n');
+  screen = await text(page);
+  check('a command may be called c++', screen.includes('built -O2 main.cpp'), JSON.stringify(screen.slice(-200)));
+  // An editor in an element of the page, with medit's own object on the handle.
+  const element = await page.evaluate(async () => {
+    const box = document.createElement('div');
+    box.id = 'page-editor';
+    box.style.cssText = 'position:fixed;right:0;bottom:0;width:300px;height:200px;z-index:5';
+    document.body.appendChild(box);
+    const editor = await window.matterm.openEditor('side.msp', 'side\n', { element: box });
+    const result = { text: editor.text(), medit: !!editor.medit && typeof editor.medit.text === 'function',
+      inside: !!box.querySelector('canvas'), panes: document.querySelectorAll('.matterm-editor').length,
+      server: typeof window.matterm.languageServer };
+    editor.close();
+    result.after = !!box.querySelector('canvas');
+    return result;
+  });
+  check('openEditor into the page\'s element, not a pane', element.text === 'side\n' && element.inside && element.panes === 0 &&
+    !element.after, JSON.stringify(element));
+  check('the handle has medit\'s editor and matterm.languageServer exists', element.medit && element.server === 'function',
+    JSON.stringify(element));
+
   // A location the command printed: Ctrl+click on it.
   await type(page, 'clear\n');
   await type(page, 'fail\n');
@@ -167,6 +204,26 @@ function hostPage(withLocation) {
   check('without openLocation the file opens in matterm\'s editor', shown.length === 1 && shown[0], JSON.stringify(shown));
   if (out) {
     await page.screenshot({ path: out });
+  }
+  await page.context().close();
+
+  // The page chooses the start: no intro, output at once, a first command, its own title.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1000, height: 640 }, permissions: ['clipboard-read', 'clipboard-write'] });
+    const p3 = await ctx.newPage();
+    await p3.addInitScript(() => {
+      window.mattermStartOptions = { intro: false, reveal: false, command: 'echo started-by-page', title: false };
+      document.addEventListener('DOMContentLoaded', () => { document.title = 'My page'; });
+    });
+    await p3.goto(base + (base.includes('?') ? '&' : '?') + 'demo&smooth=0');
+    await p3.waitForTimeout(2000);
+    await p3.click('#canvas');
+    const shown = await text(p3);
+    const title = await p3.evaluate(() => document.title);
+    check('start options: no intro, the page\'s command at once', shown.includes('started-by-page') && !shown.includes('Mattrix OS 6.0 boot'),
+      JSON.stringify(shown.slice(0, 300)));
+    check('title: false keeps the page\'s title', title === 'My page', title);
+    await ctx.close();
   }
   await browser.close();
   console.log(failures ? failures + ' failed' : 'all passed');

@@ -110,19 +110,6 @@ const std::vector<Egg> &eggs() {
             egg("editor-emacs", T::Command, "emacs")
                 .print("There is no editor here, only echo and redirects. Nice "
                        "try.\n"),
-            // Where the host has an editor (`edit`) these answer instead.
-            egg("editor-hint", T::Command, "vim")
-                .print("No vim here, but edit FILE opens an editor (Ctrl+S "
-                       "saves, Ctrl+Q returns).\n"),
-            egg("editor-hint-vi", T::Command, "vi")
-                .print("No vi here, but edit FILE opens an editor (Ctrl+S "
-                       "saves, Ctrl+Q returns).\n"),
-            egg("editor-hint-nano", T::Command, "nano")
-                .print("No nano here, but edit FILE opens an editor (Ctrl+S "
-                       "saves, Ctrl+Q returns).\n"),
-            egg("editor-hint-emacs", T::Command, "emacs")
-                .print("No emacs here, but edit FILE opens an editor (Ctrl+S "
-                       "saves, Ctrl+Q returns).\n"),
             egg("forkbomb", T::Line, ":(){ :|:& };:")
                 .print("matterm: fork: Resource temporarily unavailable. (This "
                        "system has more sense.)\n"),
@@ -244,10 +231,8 @@ const Egg *matchEgg(const World &world, const std::string &line) {
     const auto firstWord = text.substr(0, text.find_first_of(" \t"));
     for (const auto &candidate : eggs()) {
         const std::string match = candidate.match;
-        // The editor eggs: "no editor here", or where there is one, a hint.
-        const std::string id = candidate.id;
-        if (id.rfind("editor", 0) == 0 &&
-            (id.rfind("editor-hint", 0) == 0) != world.editor.available()) {
+        // "No editor here", unless there is one: then vim and friends run it.
+        if (std::string(candidate.id).rfind("editor", 0) == 0 && world.editor.available()) {
             continue;
         }
         switch (candidate.trigger) {

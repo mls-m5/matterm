@@ -64,6 +64,25 @@ const check = (name, ok, detail) => {
   check('typing in the editor did not reach the shell', !/guest@matterm:~\$ [^\n]*added in medit/.test(screen),
     JSON.stringify(screen.slice(-300)));
 
+  // ---- vim is medit with vim's keys ----
+  await page.keyboard.type('vim vimfile.txt\n', { delay: 10 });
+  await page.waitForFunction(() => {
+    const e = document.querySelector('.matterm-editor');
+    return e && !e.hidden && e.querySelector('canvas');
+  }, null, { timeout: 15000 }).catch(() => {});
+  await page.waitForTimeout(500);
+  await page.keyboard.type('ivim text', { delay: 20 });
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Control+s');
+  await page.waitForTimeout(300);
+  await page.keyboard.press('Control+q');
+  await page.waitForTimeout(600);
+  await page.keyboard.type('cat vimfile.txt\n', { delay: 10 });
+  await page.waitForTimeout(500);
+  screen = await text();
+  check('vim opens medit with vim\'s keys and says so', screen.includes('this is medit, with vim\'s keys') &&
+    /\nvim text/.test(screen), JSON.stringify(screen.slice(-300)));
+
   // ---- the page's API: a pane of its own ----
   const opened = await page.evaluate(async () => {
     const editor = await window.matterm.openEditor('notes.md', '# Notes\n', { where: 'right' });

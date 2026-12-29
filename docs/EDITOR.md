@@ -8,9 +8,11 @@ Two ways to get one:
 
 - **`edit FILE` in the demo**: the pretend system's `edit` command puts medit over
   the terminal's pane on the file's text. Ctrl+S writes the pretend file, Ctrl+Q
-  returns to the shell (and keeps what is in the editor). `vim`, `vi`, `nano` and
-  `emacs` say so. Without medit on the page `edit` does not exist and they keep
-  their old answer.
+  returns to the shell (and keeps what is in the editor); `medit FILE` is the same.
+  `vim FILE` and `vi FILE`
+  open the same editor with vim's keys, `nano` and `emacs` with medit's own, each
+  after a line that says it is medit. Without medit on the page these commands do
+  not exist and `vim` and friends keep their old answer.
 - **The page's own script**: a pane of its own, beside the focused terminal, below
   it or in a new tab. The page's other functions (commands, files, source
   locations that open in the editor) are in PAGE_API.md.

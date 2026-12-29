@@ -63,6 +63,8 @@ matterm.typeLine("matsprak run main.msp"); // typed at the prompt of the focused
                                            // terminal and run (a Run button);
                                            // waits for the prompt
 matterm.writeFile("main.msp", text);       // null, or why not; makes folders
+matterm.writeFile("a.out", program, {mode: 0o755}); // runnable: ./a.out
+matterm.chmod("a.out", 0o755);             // the shell has chmod too
 matterm.removeFile("old");                 // a file or a whole folder
 matterm.readFile("main.msp");              // text, entries, or null
 matterm.size();                            // {columns, rows} of the focused terminal
@@ -71,6 +73,26 @@ const editor = await matterm.openEditor(path, text, options); // below
 
 Paths are relative to the shell's directory (the home directory at first). Files
 are written in every terminal of the page, so they stay the same everywhere.
+
+A program a page's compiler builds is a file `#!builtin host NAME ARGS` (NAME one
+of the page's commands) with the x bit: `./a.out more` then runs NAME with ARGS
+and `more`, as if typed. Such a file can only start the page's own commands and
+matterm's built-in programs, which the user can type anyway. Command names are
+letters, digits and `._+-` (`c++`, `g++`).
+
+## How the demo starts: `window.mattermStartOptions`
+
+```js
+window.mattermStartOptions = {
+  intro: false,            // no opening animation (?nointro)
+  reveal: false,           // output at once, not typed out (?noreveal)
+  command: "cat README",   // typed at the first prompt (?cmd=)
+  title: false,            // matterm leaves document.title alone
+};
+```
+
+Set before matterm starts, like `mattermHost`. The address still wins: `?intro`
+and `?reveal` bring back what the page turned off, `?cmd=` replaces its command.
 
 ## Editors: `matterm.openEditor`
 
@@ -84,7 +106,21 @@ const editor = await matterm.openEditor("main.msp", matterm.readFile("main.msp")
 editor.onSave(text => matterm.writeFile("main.msp", text)); // Ctrl+S
 editor.onChange(text => {}); editor.onClose(text => {});
 editor.text(); editor.text("new"); editor.goto(12, 5); editor.focus(); editor.close();
+editor.medit;   // medit's own editor object (setDiagnostics, cursor, command, ...)
 ```
+
+- `{element}` instead of `where`: the editor fills an element of the page, sized by
+  the page; matterm's layout knows nothing of it.
+- `matterm.languageServer({extensions, name, languageId, send})`: a language
+  server the page runs (in a Web Worker), for every editor of a file with those
+  extensions; resolves with `{receive(message)}` (medit's `languageServer`, as is).
+  Register it before the editors it serves.
+- medit's own options pass through (`ownDocument`, `readOnly`, `keymap`, ...).
+- If the page loaded medit itself (`window.medit`), matterm uses that one.
+
+Not yet: keys the page wants while an editor has the keyboard (Ctrl+Enter for
+Run), Esc giving the keyboard back to the terminal, and go to definition into
+another file reaching the page (`onOpen`).
 
 ## Source locations
 

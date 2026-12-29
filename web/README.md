@@ -27,7 +27,8 @@ cmake --build build-web
 `build-web/site/` is the whole client: `index.html`, `index.js/.wasm/.data`,
 `login.js`, `editors.js`, `host.js`, `style.css` and `medit/` (the editor over
 panes, docs/EDITOR.md; `-DMATTERM_MEDIT=OFF` leaves it out). A page around these
-files can add commands, files and editors: docs/PAGE_API.md. There is no inline script or style, because the
+files can add commands, files and editors and choose how the demo starts
+(`window.mattermStartOptions`): docs/PAGE_API.md. There is no inline script or style, because the
 server's Content-Security-Policy forbids it.
 
 ## Run

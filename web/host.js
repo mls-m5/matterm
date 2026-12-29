@@ -14,8 +14,9 @@
 // onInterrupt(f), onResize(f(columns, rows)). Each run belongs to the terminal
 // it was started in.
 //
-// And on window.matterm: typeLine(line), writeFile(path, text),
-// removeFile(path), readFile(path), size(), beside openEditor (editors.js).
+// And on window.matterm: typeLine(line), writeFile(path, text, {mode}),
+// removeFile(path), chmod(path, mode), readFile(path), size(), beside
+// openEditor (editors.js). How the demo starts: window.mattermStartOptions.
 (function () {
   "use strict";
   let demo = false;   // The pretend system runs (no server).
@@ -32,6 +33,10 @@
   }
   function event(pane, kind, data) {
     call("matterm_host_event", null, ["number", "number", "string"], [pane, kind, String(data)]);
+  }
+  function fileOp(op, path, text, mode) {
+    return call("matterm_host_file", "string", ["number", "string", "string", "number"],
+      [op, String(path), String(text), mode]) || null;
   }
   function list(name) {
     const value = host()[name];
@@ -137,8 +142,46 @@
     });
   }
 
+  // How the demo starts: the address first (?nointro, ?intro, ?noreveal,
+  // ?reveal, ?cmd=), then the page's window.mattermStartOptions = {intro,
+  // reveal, command, title}, then the defaults (on, on, none, shown).
+  function startOptions() {
+    const o = window.mattermStartOptions;
+    return o && typeof o === "object" ? o : {};
+  }
+  function query() {
+    return new URLSearchParams(location.search);
+  }
+
   // What main.cpp calls.
   window.mattermHostApi = {
+    startFlag: function (name) {
+      const q = query();
+      if (q.has("no" + name)) {
+        return false;
+      }
+      return q.has(name) || startOptions()[name] !== false;
+    },
+    startCommand: function () {
+      const q = query().get("cmd");
+      if (q) {
+        return q;
+      }
+      const c = startOptions().command;
+      return typeof c === "string" ? c : "";
+    },
+    // The window's first title (SDL puts it in the tab): the page's own when
+    // it keeps it.
+    windowTitle: function () {
+      return startOptions().title === false ? document.title : "matterm";
+    },
+    // The terminal's title in the browser's tab, unless the page keeps its own
+    // (title: false).
+    setTitle: function (text) {
+      if (startOptions().title !== false) {
+        document.title = text;
+      }
+    },
     ready: function (isDemo, hasMedit) {
       demo = !!isDemo;
       medit = !!hasMedit;
@@ -195,12 +238,14 @@
     typeLine: function (line) { event(0, enc.line, line); },
     // The page's files, the same in every terminal of the demo. null: done;
     // otherwise why not.
-    writeFile: function (path, text) {
-      return call("matterm_host_file", "string", ["number", "string", "string"], [0, String(path), String(text)]) || null;
+    // `options.mode`: its permissions, 0o755 to run it (`./a.out`).
+    writeFile: function (path, text, options) {
+      const mode = options && options.mode !== undefined ? options.mode | 0 : -1;
+      return fileOp(0, path, text, mode);
     },
-    removeFile: function (path) {
-      return call("matterm_host_file", "string", ["number", "string", "string"], [1, String(path), ""]) || null;
-    },
+    removeFile: function (path) { return fileOp(1, path, "", -1); },
+    // A file's permissions: 0o755 makes it runnable (a compiler's a.out).
+    chmod: function (path, mode) { return fileOp(2, path, "", mode | 0); },
     // A file's text, a directory's entries (one per line, directories end in
     // "/"), or null; relative to the focused terminal's directory.
     readFile: function (path) { return read(0, path); },

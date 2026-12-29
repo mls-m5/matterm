@@ -14,6 +14,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <functional>
+#include <optional>
 #include <regex>
 #include <sstream>
 
@@ -528,6 +529,75 @@ int cmdMkdir(World &w, const Args &args, CommandIo &io) {
             !(o.has('p') && e == VirtualFs::Error::Exists)) {
             io.err += "mkdir: cannot create directory '" + name +
                       "': " + VirtualFs::message(e) + "\n";
+            status = 1;
+        }
+    }
+    return status;
+}
+
+// The mode `spec` makes of `mode`: octal (755) or symbolic ([ugoa]*[+-=][rwx]*,
+// comma separated; no letter means all). Empty when `spec` is neither.
+std::optional<std::uint16_t> chmodMode(const std::string &spec, std::uint16_t mode) {
+    if (!spec.empty() && spec.find_first_not_of("01234567") == std::string::npos) {
+        return spec.size() <= 4 ? std::optional<std::uint16_t>(std::stoi(spec, nullptr, 8) & 0777)
+                                : std::nullopt;
+    }
+    std::stringstream clauses(spec);
+    std::string clause;
+    bool any = false;
+    while (std::getline(clauses, clause, ',')) {
+        std::size_t i = 0;
+        std::uint16_t who = 0;
+        for (; i < clause.size() && std::string("ugoa").find(clause[i]) != std::string::npos; ++i) {
+            who |= clause[i] == 'u' ? 0700 : clause[i] == 'g' ? 0070 : clause[i] == 'o' ? 0007 : 0777;
+        }
+        if (who == 0) {
+            who = 0777;
+        }
+        if (i >= clause.size() || std::string("+-=").find(clause[i]) == std::string::npos) {
+            return std::nullopt;
+        }
+        const char op = clause[i++];
+        std::uint16_t bits = 0;
+        for (; i < clause.size(); ++i) {
+            const auto at = std::string("rwx").find(clause[i]);
+            if (at == std::string::npos) {
+                return std::nullopt;
+            }
+            bits |= std::uint16_t(0444 >> at); // r 0444, w 0222, x 0111
+        }
+        bits &= who;
+        mode = op == '+' ? std::uint16_t(mode | bits)
+               : op == '-' ? std::uint16_t(mode & ~bits)
+                           : std::uint16_t((mode & ~who) | bits);
+        any = true;
+    }
+    return any ? std::optional<std::uint16_t>(mode & 0777) : std::nullopt;
+}
+
+// `chmod MODE FILE...`: a file's permissions (./a.out made by a page's compiler
+// can be made runnable, or not).
+int cmdChmod(World &w, const Args &args, CommandIo &io) {
+    if (args.size() < 3) {
+        io.err += "chmod: missing operand\n";
+        return 1;
+    }
+    int status = 0;
+    for (std::size_t i = 2; i < args.size(); ++i) {
+        const auto path = w.path(args[i]);
+        const auto *node = w.fs.find(path);
+        if (!node) {
+            io.err += "chmod: cannot access '" + args[i] + "': No such file or directory\n";
+            status = 1;
+            continue;
+        }
+        const auto mode = chmodMode(args[1], node->mode);
+        if (!mode) {
+            io.err += "chmod: invalid mode: '" + args[1] + "'\n";
+            return 1;
+        }
+        if (const auto e = w.fs.chmod(path, w.user, *mode); e != VirtualFs::Error::None) {
+            io.err += "chmod: changing permissions of '" + args[i] + "': " + VirtualFs::message(e) + "\n";
             status = 1;
         }
     }
@@ -2375,11 +2445,20 @@ int cmdLess(World &w, const Args &args, CommandIo &io) {
 }
 
 // `edit FILE`: the host's editor on the file's text (a new file starts empty);
-// the edit program waits for it and writes what is saved.
+// the edit program waits for it and writes what is saved. As `vim`, `vi`,
+// `nano` or `emacs` the same editor (medit), with vim's keys for vim and vi,
+// after a line that says so.
 int cmdEdit(World &w, const Args &args, CommandIo &io) {
+    const std::string as = args.empty() ? "edit" : args[0];
+    const bool vimKeys = as == "vim" || as == "vi";
     if (args.size() != 2) {
-        io.err += "usage: edit FILE\n";
+        io.err += "usage: " + as + " FILE\n";
         return 2;
+    }
+    if (as != "edit" && as != "medit") {
+        io.out += "There is no " + as + " here: this is medit" +
+                  (vimKeys ? ", with vim's keys" : "") +
+                  ". Ctrl+S saves, Ctrl+Q returns.\n";
     }
     const auto path = w.path(args[1]);
     std::string text;
@@ -2402,7 +2481,7 @@ int cmdEdit(World &w, const Args &args, CommandIo &io) {
         }
     }
     w.programInput = text;
-    w.launch = World::Launch{"edit", {"edit", path}, {}};
+    w.launch = World::Launch{"edit", {"edit", path, vimKeys ? "vim" : ""}, {}};
     return 0;
 }
 
@@ -2578,6 +2657,7 @@ const std::vector<CommandInfo> &commands() {
         {"cat", cmdCat, false, "print files"},
         {"mkdir", cmdMkdir, false, "make directories"},
         {"touch", cmdTouch, false, "create files or update their time"},
+        {"chmod", cmdChmod, false, "change a file's permissions"},
         {"rm", cmdRm, false, "remove files"},
         {"cp", cmdCp, false, "copy files"},
         {"mv", cmdMv, false, "move or rename files"},
@@ -2626,6 +2706,11 @@ const std::vector<CommandInfo> &commands() {
         {"sysinfo", cmdNeofetch, false, "show the system with a picture"},
         {"top", cmdTop, false, "watch the processes"},
         {"edit", cmdEdit, false, "edit a file (when an editor is there)"},
+        {"medit", cmdEdit, false, "the editor, in this terminal"},
+        {"vim", cmdEdit, false, "medit with vim's keys"},
+        {"vi", cmdEdit, false, "medit with vim's keys"},
+        {"nano", cmdEdit, false, "medit"},
+        {"emacs", cmdEdit, false, "medit"},
     };
     return table;
 }
@@ -2633,7 +2718,9 @@ const std::vector<CommandInfo> &commands() {
 bool commandAvailable(const World &w, const CommandInfo &c) {
     const std::string name = c.name;
     return (name != "chat" || w.chat.available()) &&
-           (name != "edit" || w.editor.available());
+           ((name != "edit" && name != "medit" && name != "vim" && name != "vi" &&
+             name != "nano" && name != "emacs") ||
+            w.editor.available());
 }
 
 const CommandInfo *findCommand(const std::string &name) {

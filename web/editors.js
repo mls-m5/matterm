@@ -79,6 +79,13 @@
 
   function makeHost(record) {
     const host = document.createElement("div");
+    if (record.element) {
+      // In the page's own element (openEditor's `element`): it fills it, and
+      // matterm's layout knows nothing of it.
+      host.style.cssText = "width:100%;height:100%;overflow:hidden";
+      record.element.appendChild(host);
+      return host;
+    }
     host.className = "matterm-editor";
     host.hidden = true; // Until main.cpp places it.
     host.setAttribute("role", "region");
@@ -176,7 +183,7 @@
     editors.delete(record.id);
     markEditing();
     const text = kind === kinds.failed ? reason : record.text;
-    if (tell !== false) {
+    if (tell !== false && !record.element) {
       call("matterm_editor_event", null, ["number", "number", "string"],
         [record.id, kind, text]);
     }
@@ -228,8 +235,17 @@
       onSave: function (f) { record.save.push(f); },
       onClose: function (f) { record.closeHandlers.push(f); },
       focus: function () {
+        if (record.element) {
+          if (record.editor) {
+            record.editor.focus();
+          }
+          return;
+        }
         call("matterm_editor_focus", null, ["number"], [record.id]);
       },
+      // medit's own editor object (medit-embed.js: setDiagnostics, cursor,
+      // command, keymap, ...), as medit gives it; null until it is shown.
+      get medit() { return record.editor; },
       // The cursor to LINE, COLUMN (from 1), scrolled into view (medit's goto).
       goto: function (line, column) {
         record.goto = [line, column || 1];
@@ -272,7 +288,7 @@
     const whereName = options.where;
     const where = { right: 0, below: 1, tab: 2 }[whereName];
     delete options.where;
-    if (where === undefined) {
+    if (where === undefined && !options.element) {
       return Promise.reject(new Error("where: right, below or tab"));
     }
     if (!started) {
@@ -281,7 +297,22 @@
           where: whereName }))); });
       });
     }
+    const element = options.element;
+    delete options.element;
     const record = newRecord(path, text, options);
+    if (element) {
+      // In an element of the page: no pane, no place in matterm's layout.
+      record.element = element;
+      return new Promise(function (resolve, reject) {
+        record.reject = reject;
+        start(record);
+        record.ready.then(function (editor) {
+          if (editor) {
+            resolve(handle(record));
+          }
+        }, function () {});
+      });
+    }
     record.pane = true;
     return new Promise(function (resolve, reject) {
       start(record); // Its place exists before the layout gives it a pane.
@@ -314,8 +345,12 @@
     },
     // A program in a terminal edits a file: an editor over that terminal's
     // pane. Returns its id.
-    cover: function (path, text) {
-      const record = newRecord(path, text, { ownDocument: true });
+    cover: function (path, text, keymap) {
+      const options = { ownDocument: true };
+      if (keymap) {
+        options.keymap = keymap; // vim and vi: medit with vim's keys.
+      }
+      const record = newRecord(path, text, options);
       start(record);
       return record.id;
     },
@@ -401,5 +436,20 @@
     }
   }, true);
 
-  window.matterm = Object.assign(window.matterm || {}, { openEditor: openEditor });
+  // A language server the page runs (in a Web Worker, say) for the editors'
+  // files with these extensions: medit's own (medit-embed.js), registered
+  // before the editors it serves. Resolves with {receive(message)}.
+  function languageServer(options) {
+    return loadMedit().then(function (medit) {
+      if (typeof medit.languageServer !== "function") {
+        throw new Error("this medit has no languageServer");
+      }
+      return medit.languageServer(options);
+    });
+  }
+
+  window.matterm = Object.assign(window.matterm || {}, {
+    openEditor: openEditor,
+    languageServer: languageServer,
+  });
 })();

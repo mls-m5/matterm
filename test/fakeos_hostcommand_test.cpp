@@ -363,4 +363,57 @@ TEST_CASE("Two host commands on one line run one after the other") {
     EXPECT_EQ(pc.last(), kPrompt);
 }
 
+TEST_CASE("A file the host makes executable runs as a host command") {
+    Host host;
+    Pc pc(withHost(host));
+    using Error = fakeos::VirtualFs::Error;
+    EXPECT(pc.sys.hostWrite("a.out", "#!builtin host compile --run a.out\n") == Error::None);
+    pc.run("./a.out");
+    pc.advance(10);
+    EXPECT(pc.shows("Permission denied"));
+    EXPECT(pc.sys.hostChmod("a.out", 0755) == Error::None);
+    pc.run("./a.out one");
+    pc.advance(10);
+    EXPECT_EQ(host.started.size(), 1u);
+    EXPECT_EQ(host.started.front().size(), 4u);
+    EXPECT_EQ(host.started.front()[1], std::string("--run"));
+    EXPECT_EQ(host.started.front()[3], std::string("one"));
+    EXPECT(pc.sys.hostChmod("/etc/passwd", 0777) == Error::Permission);
+    EXPECT(pc.sys.hostChmod("missing", 0755) == Error::NotFound);
+}
+
+TEST_CASE("Host command names may have a plus, not a space or a slash") {
+    Host host;
+    auto c = withHost(host);
+    c.host.commands = {{"c++", "a compiler"}, {"bad name", "no"}, {"a/b", "no"}};
+    Pc pc(c);
+    pc.run("c++ -O2 main.cpp");
+    pc.advance(10);
+    EXPECT_EQ(host.started.size(), 1u);
+    EXPECT_EQ(host.started.front().front(), std::string("c++"));
+    EXPECT_EQ(host.started.front()[1], std::string("-O2"));
+    pc.run("ls /usr/local/bin");
+    EXPECT(!pc.shows("bad name"));
+}
+
+TEST_CASE("chmod in the shell: octal and symbolic, only the owner's files") {
+    Host host;
+    Pc pc(withHost(host));
+    pc.run("echo 'echo hi' > s.sh");
+    pc.run("chmod +x s.sh");
+    EXPECT_EQ(pc.sys.world().fs.find("/home/guest/s.sh")->mode, std::uint16_t(0755));
+    pc.run("chmod go-rx s.sh");
+    EXPECT_EQ(pc.sys.world().fs.find("/home/guest/s.sh")->mode, std::uint16_t(0700));
+    pc.run("chmod 640 s.sh");
+    EXPECT_EQ(pc.sys.world().fs.find("/home/guest/s.sh")->mode, std::uint16_t(0640));
+    pc.run("chmod u=rwx,o=r s.sh");
+    EXPECT_EQ(pc.sys.world().fs.find("/home/guest/s.sh")->mode, std::uint16_t(0744));
+    pc.run("chmod 777 /etc/passwd");
+    EXPECT(pc.shows("chmod: changing permissions of '/etc/passwd'"));
+    pc.run("chmod q+z s.sh");
+    EXPECT(pc.shows("chmod: invalid mode: 'q+z'"));
+    pc.run("chmod 755 nothing");
+    EXPECT(pc.shows("cannot access 'nothing'"));
+}
+
 TEST_SUIT_END

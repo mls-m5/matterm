@@ -14,15 +14,16 @@ namespace {
 
 class EditProgram final : public Program {
 public:
-    explicit EditProgram(std::string path)
-        : path_(std::move(path)) {}
+    EditProgram(std::string path, std::string keymap)
+        : path_(std::move(path))
+        , keymap_(std::move(keymap)) {}
 
     void begin(World &world, Time) override {
         text_ = std::move(world.programInput);
         world.programInput.clear();
         if (world.editor.available()) {
             open_ = true;
-            world.editor.open(path_, text_);
+            world.editor.open(path_, text_, keymap_);
         }
         else {
             finish("edit: there is no editor here\n");
@@ -119,6 +120,7 @@ private:
     }
 
     std::string path_;
+    std::string keymap_; // "vim" when opened as vim or vi.
     std::string text_;  // The file's text as last written (or read).
     std::string error_; // The last save failed: said when the editor closes.
     std::string farewell_;
@@ -130,8 +132,8 @@ private:
 } // namespace
 
 std::unique_ptr<Program> makeEdit(const std::vector<std::string> &args) {
-    return std::make_unique<EditProgram>(args.size() >= 2 ? args[1]
-                                                          : std::string());
+    return std::make_unique<EditProgram>(args.size() >= 2 ? args[1] : std::string(),
+                                         args.size() >= 3 ? args[2] : std::string());
 }
 
 } // namespace fakeos

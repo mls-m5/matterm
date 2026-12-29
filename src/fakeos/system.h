@@ -103,6 +103,9 @@ public:
     // through it. The permissions and limits of the file system apply.
     VirtualFs::Error hostWrite(const std::string &path,
                                const std::string &data);
+    // A file's permissions as the user (an `a.out` a page's compiler wrote,
+    // made runnable: 0755).
+    VirtualFs::Error hostChmod(const std::string &path, std::uint16_t mode);
     // Removes the file or directory (with its contents) `path` as the user.
     VirtualFs::Error hostRemove(const std::string &path);
     // When tick() next has something to do; empty when only input can wake it.

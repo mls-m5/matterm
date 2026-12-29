@@ -287,7 +287,7 @@ void seedHost(World &world, const std::vector<HostFile> &files) {
     for (const auto &command : world.host.commands) {
         if (!world.host.available() || command.name.empty() ||
             command.name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHI"
-                                           "JKLMNOPQRSTUVWXYZ0123456789._-") !=
+                                           "JKLMNOPQRSTUVWXYZ0123456789._+-") !=
                 std::string::npos) {
             continue;
         }

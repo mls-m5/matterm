@@ -33,7 +33,11 @@ struct ChatLink {
 // System::editorSaved(), editorClosed() and editorFailed(). `close` ends one
 // the system gave up on (a reset). Empty: no `edit` command.
 struct EditorLink {
-    std::function<void(const std::string &path, const std::string &text)> open;
+    // `keymap`: "vim" (opened as `vim`/`vi`) or "" (medit's default).
+    std::function<void(const std::string &path,
+                       const std::string &text,
+                       const std::string &keymap)>
+        open;
     std::function<void()> close;
     bool available() const {
         return bool(open) && bool(close);
@@ -50,7 +54,7 @@ struct EditorLink {
 // I/O for it: the host may read the virtual files it needs (World::fs).
 // Empty: no host commands.
 struct HostCommand {
-    std::string name;    // Letters, digits, '.', '_' and '-'.
+    std::string name;    // Letters, digits, '.', '_', '+' and '-' (c++).
     std::string summary; // For `help` and `man`.
     std::string directory = "/usr/local/bin";
 };
