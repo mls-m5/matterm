@@ -27,3 +27,6 @@
 	path = lib/android/libpng
 	url = https://github.com/pnggroup/libpng.git
 	shallow = true
+[submodule "lib/medit"]
+	path = lib/medit
+	url = https://github.com/mls-m5/medit.git

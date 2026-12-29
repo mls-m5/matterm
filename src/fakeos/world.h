@@ -39,6 +39,61 @@ struct EditorLink {
         return bool(open) && bool(close);
     }
 };
+// Commands whose work the host does, outside the pretend system (an embedding
+// page runs a compiler in a Web Worker, say). Each one is a file
+// `#!builtin host NAME` in `directory`, so `which`, `ls` and Tab see it, and
+// `help` and `man` list it. Running it starts the inline `host` program: it
+// calls `start` with the arguments (NAME first) and the working directory,
+// prints what the host reports through System::hostOutput() and ends at
+// System::hostExit(), whose code becomes `$?`. One runs at a time; Ctrl-C
+// calls `interrupt`, and the host still reports the exit. The core does no
+// I/O for it: the host may read the virtual files it needs (World::fs).
+// Empty: no host commands.
+struct HostCommand {
+    std::string name;    // Letters, digits, '.', '_' and '-'.
+    std::string summary; // For `help` and `man`.
+    std::string directory = "/usr/local/bin";
+};
+struct HostCommandLink {
+    std::vector<HostCommand> commands;
+    // The command runs: its arguments (NAME first), the shell's directory and
+    // the terminal's size (for COLUMNS and LINES; see `resize`).
+    std::function<void(const std::vector<std::string> &args,
+                       const std::string &cwd,
+                       int columns,
+                       int rows)>
+        start;
+    std::function<void()> interrupt;
+    // Optional: a line the user typed while the running command takes input
+    // (System::hostInput): `text` with its "\n" after Enter; at Ctrl-D the
+    // line so far without one, and `eof` true when it was empty (the end of
+    // the input, as a terminal's line discipline does).
+    std::function<void(const std::string &text, bool eof)> input;
+    // Optional: `reset` restored the first state (the host's files are back).
+    // A host that keeps the user's files elsewhere forgets them here.
+    std::function<void()> reset;
+    // Optional: the terminal changed size while the command runs.
+    std::function<void(int columns, int rows)> resize;
+    bool available() const {
+        return bool(start) && !commands.empty();
+    }
+    const HostCommand *find(const std::string &name) const {
+        for (const auto &command : commands) {
+            if (command.name == name) {
+                return &command;
+            }
+        }
+        return nullptr;
+    }
+};
+// A file the host adds to the first world (and again after `reset`): example
+// files to try, say. A relative path is in the user's home directory; the user
+// owns the file and the directories created for it.
+struct HostFile {
+    std::string path;
+    std::string data;
+    std::uint16_t mode = 0644;
+};
 
 // Everything a command, a program or an easter egg may read or change: the
 // virtual file system, the shell's state, the clock and the discoveries made so
@@ -78,6 +133,7 @@ struct World {
     std::string crashQuestion;
     ChatLink chat;
     EditorLink editor;
+    HostCommandLink host;
     bool chatQuestion = false; // `chat` asked "Connect? [y/N]" and waits.
     bool slowAsked =
         false; // `slow on` was typed: reveal even if the host set no pace.
@@ -119,6 +175,8 @@ struct World {
 
 // Fills `world` with the initial virtual system for its user and clock.
 void seedWorld(World &world);
+// The host's commands (World::host) and files, after seedWorld().
+void seedHost(World &world, const std::vector<HostFile> &files);
 // The welcome text for the current typing-speed setting (also /etc/motd).
 std::string motdText(const World &world);
 

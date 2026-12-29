@@ -223,14 +223,14 @@ TEST_CASE("Events from the host's connection reach the program through a "
     program.tick(protocol::Time(std::chrono::milliseconds(20)));
     EXPECT_EQ(host.opened, 1);
     EXPECT(program.nextDeadline().has_value());
-    program.chatEvent(0, "");
+    program.post(fakeos::ScriptedProgram::Event::ChatOpened);
     EXPECT(program.nextDeadline().has_value()); // Something is waiting.
     EXPECT(host.sent.empty());                  // Not handled before a tick.
     program.tick(protocol::Time(std::chrono::milliseconds(30)));
     EXPECT_EQ(host.sent.size(), std::size_t(1));
     EXPECT(host.sent[0].rfind("hello\tguest-", 0) == 0);
-    program.chatEvent(1, "ready");
-    program.chatEvent(2, "");
+    program.post(fakeos::ScriptedProgram::Event::ChatLine, "ready");
+    program.post(fakeos::ScriptedProgram::Event::ChatClosed);
     const auto reaction =
         program.tick(protocol::Time(std::chrono::milliseconds(40)));
     EXPECT(reaction.output.find("disconnected") != std::string::npos ||

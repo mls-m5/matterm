@@ -16,16 +16,18 @@ source ~/emsdk/emsdk_env.sh
 ```
 
 Then, from the repository root (SDL2 and SDL2_ttf come from Emscripten ports on
-first use):
+first use; the editor, medit, from the submodule `lib/medit`):
 
 ```
+git submodule update --init --recursive lib/medit
 emcmake cmake -S web -B build-web -DMATTERM_FONT=build/assets/fonts/JetBrainsMono-Regular.ttf
 cmake --build build-web
 ```
 
 `build-web/site/` is the whole client: `index.html`, `index.js/.wasm/.data`,
-`login.js`, `editors.js`, `style.css` (and `medit/` when built with
-`-DMATTERM_MEDIT_DIR=...`: editors over panes, docs/EDITOR.md). There is no inline script or style, because the
+`login.js`, `editors.js`, `host.js`, `style.css` and `medit/` (the editor over
+panes, docs/EDITOR.md; `-DMATTERM_MEDIT=OFF` leaves it out). A page around these
+files can add commands, files and editors: docs/PAGE_API.md. There is no inline script or style, because the
 server's Content-Security-Policy forbids it.
 
 ## Run

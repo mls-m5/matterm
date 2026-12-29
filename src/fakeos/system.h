@@ -26,6 +26,9 @@ struct Config {
     ChatLink chat;
     // The editor for `edit` (off when empty); see EditorLink.
     EditorLink editor;
+    // Commands the host runs, and files it adds (see HostCommandLink).
+    HostCommandLink host;
+    std::vector<HostFile> files;
     // The standalone `mattrix` program: branded as Mattrix OS only.
     bool standalone = false;
     bool intro = true;
@@ -77,6 +80,31 @@ public:
     Reaction editorSaved(std::string_view text);
     Reaction editorClosed(std::string_view text);
     Reaction editorFailed(std::string_view reason);
+    // What the running host command (HostCommandLink) printed, and that it
+    // ended with `code`. Ignored unless a host command runs.
+    Reaction hostOutput(std::string_view text);
+    Reaction hostExit(int code);
+    // The running host command takes input (`on`) or no longer does: typed
+    // text is echoed and edited on its line (Backspace) and goes to the host
+    // a line at a time through HostCommandLink::input, Ctrl-D ends the input.
+    // Ignored unless a host command runs.
+    Reaction hostInput(bool on);
+    // The host types `line` at the prompt and runs it, as if the user had (a
+    // Run button of the page). Unlike typed keys it is not cut at the width of
+    // the terminal. Ignored unless the shell waits at its prompt.
+    Reaction hostTypeLine(std::string_view line);
+    // The virtual file system, for a host that reads or writes the files its
+    // commands work on.
+    VirtualFs &files() {
+        return world_.fs;
+    }
+    // Writes `data` to the file `path` (relative to the shell's directory) as
+    // the user, creating missing parent directories: a host's editor saves
+    // through it. The permissions and limits of the file system apply.
+    VirtualFs::Error hostWrite(const std::string &path,
+                               const std::string &data);
+    // Removes the file or directory (with its contents) `path` as the user.
+    VirtualFs::Error hostRemove(const std::string &path);
     // When tick() next has something to do; empty when only input can wake it.
     std::optional<Time> nextDeadline() const;
 

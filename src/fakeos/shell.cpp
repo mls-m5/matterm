@@ -7,6 +7,7 @@
 #include <cctype>
 #include <set>
 #include <sstream>
+#include <utility>
 
 namespace fakeos {
 namespace {
@@ -570,7 +571,18 @@ std::string Shell::run(const std::string &line) {
         world_.lastStatus = 2;
         return crlf(error + "\n");
     }
-    for (const auto &item : items) {
+    return crlf(terminal + runItems(std::move(items)));
+}
+
+std::string Shell::resume() {
+    return crlf(runItems(std::exchange(rest_, {})));
+}
+
+std::string Shell::runItems(std::vector<Item> items) {
+    std::string terminal;
+    rest_.clear();
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const auto &item = items[i];
         const bool run =
             item.join == Item::Join::First || item.join == Item::Join::Seq ||
             (item.join == Item::Join::And && world_.lastStatus == 0) ||
@@ -579,11 +591,15 @@ std::string Shell::run(const std::string &line) {
             continue;
         }
         world_.lastStatus = runPipeline(item.pipeline, terminal);
-        if (world_.exitRequest || world_.resetRequest || world_.launch) {
+        if (world_.exitRequest || world_.resetRequest) {
+            break;
+        }
+        if (world_.launch) {
+            rest_.assign(items.begin() + std::ptrdiff_t(i) + 1, items.end());
             break;
         }
     }
-    return crlf(terminal);
+    return terminal;
 }
 
 Shell::Completion Shell::complete(const std::string &prefix) const {

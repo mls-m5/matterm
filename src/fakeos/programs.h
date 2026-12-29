@@ -85,5 +85,6 @@ std::unique_ptr<Program> makeAquarium(const std::vector<std::string> &args);
 std::unique_ptr<Program> makeSnow(const std::vector<std::string> &args);
 std::unique_ptr<Program> makeLife(const std::vector<std::string> &args);
 std::unique_ptr<Program> makeTrain(const std::vector<std::string> &args);
+std::unique_ptr<Program> makeHostCommand(const std::vector<std::string> &args);
 
 } // namespace fakeos

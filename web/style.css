@@ -69,6 +69,9 @@ body.embed #layout { display: none !important; }
     inset: 0; pointer-events: none; border-radius: calc(var(--radius) - var(--frame-width));
     box-shadow: inset 0 0 0 1px var(--frame-inner); }
   body:not([data-layout="full"]) #canvas { border-radius: calc(var(--radius) - var(--frame-width)); }
+  /* An editor beside the terminal (editors.js): the same framed window, wider,
+     split in the middle; the frame's rounded corners clip both halves. */
+  body.editing:not([data-layout="full"]) #window { width: min(100% - 2 * var(--margin), 1800px); }
 }
 /* Touch keyboard support: the field is invisible but focusable. */
 #softkeys { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0;

@@ -225,6 +225,57 @@ own files) and a 21-inch CRT at 2048x1536.
   `chatLine()` and `chatClosed()` (the web build: `?chat=wss://...`, `web/login.js`).
   Word keys work at the prompt too: Alt+Backspace, Alt+D, Ctrl+Delete, Ctrl/Alt+arrows.
 
+### Host commands
+
+A page (or another host) that embeds the pretend system can add commands whose
+work it does itself, outside the core: the matsprak playground runs its compiler
+in a Web Worker as `matsprak`. `Config::host` (`HostCommandLink` in `world.h`)
+lists the commands (name, summary, directory, `/usr/local/bin` by default) and
+gives the callbacks:
+
+- `start(args, cwd, columns, rows)`: the command runs; `args[0]` is its name.
+- `interrupt()`: Ctrl-C while it runs.
+- `input(text, eof)` (optional): a line typed while the command takes input
+  (below).
+- `resize(columns, rows)` (optional): the terminal changed size while it runs.
+- `reset()` (optional): `reset` restored the first state, with the host's files
+  (below). A host that keeps the user's files elsewhere forgets them here.
+
+Each command is a file `#!builtin host NAME` in its directory, so `which`, `ls`,
+Tab completion and deleting the file work as for the other commands, and `help`
+and `man` list it. Running it starts the inline program `host`
+(`hostcommand.cpp`): no alternate screen, its output stays in the scrollback. The
+host reports back through `System::hostOutput(text)` and `System::hostExit(code)`
+(`ScriptedProgram::post()` queues them, as for the chat and the editor, and
+handles them at the next tick or before the next typed key, so a key typed just
+after the exit reaches the shell); the code becomes `$?`, and the rest of the
+command line runs after it (`compile && ./a.out; echo $?`, as after any program).
+Its output goes to the terminal: `> file` does not catch it.
+
+One command runs at a time and gets no input except Ctrl-C, unless the host asks
+for it with `System::hostInput(true)` (a program reading its standard input):
+then the line is edited like a terminal's in canonical mode, typed text is
+echoed, Backspace removes a character, Enter sends the line with its `"\n"` to
+`input(text, false)`, and Ctrl-D sends what is typed so far without a newline,
+or, on an empty line, the end of the input (`input("", true)`; after it no more
+input is taken). `hostInput(false)` stops it. Key by key input without echo (for
+full-screen programs) does not exist yet.
+
+`System::hostTypeLine(line)` lets the host type a whole command line at the
+prompt and run it (a Run button), longer than the terminal is wide if need be.
+`System::files()` gives the host the virtual file system, to read the files the
+command works on; `System::hostWrite(path, data)` writes a file as the user
+(creating missing directories; permissions and limits apply, an editor of the
+host saves through it) and `System::hostRemove(path)` removes a file or a
+directory with its contents. Without a `start` callback no command appears.
+
+`Config::files` (`HostFile`: path, text, mode) are put into the first world and
+again after `reset`; a relative path is in the user's home directory, and the
+user owns them (examples to try).
+
+In the browser this is the page's API, `window.mattermHost` and
+`window.matterm`: docs/PAGE_API.md.
+
 ### Adding things
 
 - **A command**: write the function in `commands.cpp` and add a row to the table.

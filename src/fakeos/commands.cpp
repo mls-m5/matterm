@@ -1361,6 +1361,13 @@ int cmdHelp(World &w, const Args &, CommandIo &io) {
         line += entry + " ";
     }
     io.out += "  " + line + "\n\n";
+    if (!w.host.commands.empty() && w.host.available()) {
+        io.out += "Commands of this page:\n";
+        for (const auto &c : w.host.commands) {
+            io.out += "  " + c.name + "  " + c.summary + "\n";
+        }
+        io.out += "\n";
+    }
     io.out +=
         "Try: fire, gradient, neofetch, about, cal, cowsay hello, cat README,\n"
         "     echo hi | wc, grep -n the /usr/share/dict/words\n"
@@ -1379,6 +1386,10 @@ int cmdMan(World &w, const Args &args, CommandIo &io) {
     }
     if (const auto *c = findCommand(args[1]); c && commandAvailable(w, *c)) {
         io.out += std::string(c->name) + " - " + c->summary + "\n";
+        return 0;
+    }
+    if (const auto *h = w.host.find(args[1]); h && w.host.available()) {
+        io.out += h->name + " - " + h->summary + "\n";
         return 0;
     }
     io.err += "No manual entry for " + args[1] + "\n";

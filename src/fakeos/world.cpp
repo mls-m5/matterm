@@ -282,4 +282,35 @@ void seedWorld(World &world) {
     world.cwd = "/home/" + user;
 }
 
+void seedHost(World &world, const std::vector<HostFile> &files) {
+    const auto base = world.bootUnix;
+    for (const auto &command : world.host.commands) {
+        if (!world.host.available() || command.name.empty() ||
+            command.name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHI"
+                                           "JKLMNOPQRSTUVWXYZ0123456789._-") !=
+                std::string::npos) {
+            continue;
+        }
+        const auto directory = VirtualFs::normalize("/", command.directory);
+        world.fs.putDirectory(directory, "root", 0755, base, false);
+        world.fs.put(VirtualFs::join(directory, command.name),
+                     "#!builtin host " + command.name + "\n",
+                     "root",
+                     0755,
+                     base);
+    }
+    const std::string home = "/home/" + world.user;
+    for (const auto &file : files) {
+        if (file.path.empty()) {
+            continue;
+        }
+        const auto path = VirtualFs::normalize(home, file.path);
+        const auto parent = VirtualFs::parentOf(path);
+        if (parent.rfind(home, 0) == 0) {
+            world.fs.putDirectory(parent, world.user, 0755, base, false);
+        }
+        world.fs.put(path, file.data, world.user, file.mode & 0777, base);
+    }
+}
+
 } // namespace fakeos

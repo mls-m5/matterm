@@ -19,6 +19,19 @@ Browser opening is called in the SDL click handling path using
 string data, not JavaScript source. Browser popup/activation policy still applies.
 No shell, command execution, automatic opening or OSC 8 actions are introduced.
 
+## Source locations (browser, opt-in)
+
+When the embedding page defines `window.mattermHost.openLocation(text)`, the
+browser client also treats source locations as links: `path.ext:LINE` or
+`path.ext:LINE:COLUMN`, as compilers and stack traces print them
+(`[src/main.msp:13:5]`, `at demo.big (demo.msp:4:5)`). Ctrl+click passes the
+text (brackets, quotes and trailing punctuation left out) to that function as
+a string; matterm opens nothing itself, and without the function such text is
+not a link. The matsprak playground uses it to jump its editor to the line.
+`sourceLocationAt(model, cell)` in `src/frontend/urllink.h` detects them: a
+path of letters, digits and `_ . / - +` with an extension of letters and
+digits, a line of at most 9 digits and an optional column.
+
 ## Detection and security policy
 
 `src/frontend/urllink.h` is CPU-only and independent of SDL and the operating

@@ -144,6 +144,9 @@
         if (record.wantFocus) {
           editor.focus();
         }
+        if (record.goto && editor.goto) {
+          editor.goto(record.goto[0], record.goto[1]);
+        }
         return editor;
       });
     record.ready.catch(function (error) {
@@ -171,6 +174,7 @@
       record.host.remove();
     }
     editors.delete(record.id);
+    markEditing();
     const text = kind === kinds.failed ? reason : record.text;
     if (tell !== false) {
       call("matterm_editor_event", null, ["number", "number", "string"],
@@ -226,15 +230,47 @@
       focus: function () {
         call("matterm_editor_focus", null, ["number"], [record.id]);
       },
+      // The cursor to LINE, COLUMN (from 1), scrolled into view (medit's goto).
+      goto: function (line, column) {
+        record.goto = [line, column || 1];
+        if (record.editor && record.editor.goto) {
+          record.editor.goto(line, column || 1);
+        }
+      },
       close: function () { finish(record, kinds.closed); },
       get closed() { return record.closed; },
     };
   }
 
   // The page's API. Resolves once medit shows the editor.
+  // Where an editor goes by default: beside the terminal, the window split in
+  // the middle (and wider, style.css "editing"); on a phone or a narrow window
+  // a tab of its own that fills the screen.
+  function defaultWhere() {
+    const narrow = window.matchMedia &&
+      window.matchMedia("(max-width: 799px), (pointer: coarse)").matches;
+    return narrow ? "tab" : "right";
+  }
+
+  // The framed window is wider while an editor pane is shown (style.css).
+  function markEditing() {
+    let shown = false;
+    editors.forEach(function (record) {
+      shown = shown || (record.pane && record.host && !record.host.hidden);
+    });
+    if (document.body.classList.contains("editing") !== shown) {
+      document.body.classList.toggle("editing", shown);
+      window.dispatchEvent(new Event("resize")); // login.js sizes the frame again.
+    }
+  }
+
   function openEditor(path, text, options) {
     options = Object.assign({}, options || {});
-    const where = { right: 0, below: 1, tab: 2 }[options.where || "right"];
+    if (!options.where || options.where === "auto") {
+      options.where = defaultWhere();
+    }
+    const whereName = options.where;
+    const where = { right: 0, below: 1, tab: 2 }[whereName];
     delete options.where;
     if (where === undefined) {
       return Promise.reject(new Error("where: right, below or tab"));
@@ -242,14 +278,15 @@
     if (!started) {
       return new Promise(function (resolve) {
         waiting.push(function () { resolve(openEditor(path, text, Object.assign(options, {
-          where: ["right", "below", "tab"][where] }))); });
+          where: whereName }))); });
       });
     }
     const record = newRecord(path, text, options);
+    record.pane = true;
     return new Promise(function (resolve, reject) {
       start(record); // Its place exists before the layout gives it a pane.
-      const pane = call("matterm_editor_pane", "number", ["number", "number"],
-        [record.id, where]);
+      const pane = call("matterm_editor_pane", "number", ["number", "number", "string"],
+        [record.id, where, record.path.split("/").pop()]);
       if (!pane) {
         finish(record, kinds.closed, "", false);
         reject(new Error("no room for an editor here"));
@@ -308,6 +345,7 @@
           record.host.hidden = true;
         }
       });
+      markEditing();
     },
     // The layout's focus moved to an editor's pane, or away from them all (0).
     focus: function (id) {

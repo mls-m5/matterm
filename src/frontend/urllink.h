@@ -228,6 +228,8 @@ inline bool validHttpUrl(std::string_view url) {
 struct UrlMatch {
     std::string text;
     Selection cells;
+    // A source location (sourceLocationAt), not a URL.
+    bool location = false;
 
     void underline(const TerminalModel &model, RenderFrame &frame) const {
         auto overlay = frame;
@@ -245,19 +247,25 @@ inline bool localLinkGesture(bool control,
     return control && !captured && (!applicationMouse || shift);
 }
 
-inline std::optional<UrlMatch> urlAt(const TerminalModel &model,
-                                     Selection::Cell cell) {
+namespace url_detail {
+// The whitespace-delimited ASCII token around `cell` (soft wraps crossed) and
+// its first cell, or nothing (a space under the cell, non-ASCII text, more
+// than 4096 cells: work stays bounded on megabyte-long soft-wrapped tokens).
+struct Token {
+    std::string text;
+    Selection::Cell first;
+};
+inline std::optional<Token> tokenAround(const TerminalModel &model,
+                                        Selection::Cell cell) {
     const auto cp = model.textCodePoint(cell);
-    if (!cp || url_detail::space(*cp)) {
+    if (!cp || space(*cp)) {
         return std::nullopt;
     }
-    // Bound work even on a malicious megabyte-long soft-wrapped token. Extra
-    // room beyond the URL cap permits surrounding prose punctuation.
     constexpr std::size_t tokenLimit = 4096;
     auto first = cell;
     std::size_t count = 1;
-    while (const auto prev = url_detail::previous(model, first)) {
-        if (url_detail::space(*model.textCodePoint(*prev))) {
+    while (const auto prev = previous(model, first)) {
+        if (space(*model.textCodePoint(*prev))) {
             break;
         }
         if (++count > tokenLimit) {
@@ -267,9 +275,9 @@ inline std::optional<UrlMatch> urlAt(const TerminalModel &model,
     }
     std::string token;
     for (auto current = std::optional<Selection::Cell>(first); current;
-         current = url_detail::next(model, *current)) {
+         current = next(model, *current)) {
         const auto value = *model.textCodePoint(*current);
-        if (url_detail::space(value)) {
+        if (space(value)) {
             break;
         }
         if (token.size() == tokenLimit || value > 127) {
@@ -277,6 +285,37 @@ inline std::optional<UrlMatch> urlAt(const TerminalModel &model,
         }
         token += char(value);
     }
+    return Token{std::move(token), first};
+}
+// The match for token bytes [begin, end) if `cell` is inside them. ASCII
+// tokens use one byte per cell; traversal crosses only soft wraps, so byte
+// offsets map directly back to absolute cell IDs.
+inline std::optional<UrlMatch> matchOf(const TerminalModel &model,
+                                       Selection::Cell cell,
+                                       const Token &token,
+                                       std::size_t begin,
+                                       std::size_t end) {
+    const auto position = [&](std::size_t offset) {
+        const auto column = token.first.column + offset;
+        return Selection::Cell{token.first.row + column / model.columns(),
+                               column % model.columns()};
+    };
+    const auto start = position(begin), last = position(end - 1);
+    if (Selection::before(cell, start) || Selection::before(last, cell)) {
+        return std::nullopt;
+    }
+    return UrlMatch{token.text.substr(begin, end - begin),
+                    {start, last, model.selectionEpoch()}};
+}
+} // namespace url_detail
+
+inline std::optional<UrlMatch> urlAt(const TerminalModel &model,
+                                     Selection::Cell cell) {
+    const auto found = url_detail::tokenAround(model, cell);
+    if (!found) {
+        return std::nullopt;
+    }
+    const auto &token = found->text;
     std::size_t begin = 0, end = token.size();
     while (begin < end && std::string_view("([{<\"'").find(token[begin]) !=
                               std::string_view::npos) {
@@ -309,17 +348,77 @@ inline std::optional<UrlMatch> urlAt(const TerminalModel &model,
     if (begin == end || !validHttpUrl(url)) {
         return std::nullopt;
     }
-    // ASCII tokens use one byte per cell; traversal above crosses only soft
-    // wraps, so trimmed byte offsets map directly back to absolute cell IDs.
-    const auto position = [&](std::size_t offset) {
-        const auto column = first.column + offset;
-        return Selection::Cell{first.row + column / model.columns(),
-                               column % model.columns()};
-    };
-    const auto start = position(begin), last = position(end - 1);
-    if (Selection::before(cell, start) || Selection::before(last, cell)) {
+    return url_detail::matchOf(model, cell, *found, begin, end);
+}
+
+// A source location: `path.ext:LINE` or `path.ext:LINE:COLUMN`, the way
+// compilers and stack traces print them ("[src/main.msp:3:5]",
+// "(demo.msp:12:9)"), for an embedding page that opens it in an editor (the
+// browser build's window.mattermHost.openLocation). The path is letters,
+// digits and `_ . / - +` with an extension of letters and digits; prose
+// brackets and quotes around it and trailing punctuation are left out. The
+// text is never run or opened as a URL: the host decides what it means.
+inline std::optional<UrlMatch> sourceLocationAt(const TerminalModel &model,
+                                                Selection::Cell cell) {
+    const auto found = url_detail::tokenAround(model, cell);
+    if (!found) {
         return std::nullopt;
     }
-    return UrlMatch{std::string(url), {start, last, model.selectionEpoch()}};
+    const auto &token = found->text;
+    std::size_t begin = 0, end = token.size();
+    while (begin < end && std::string_view("([{<\"'").find(token[begin]) !=
+                              std::string_view::npos) {
+        ++begin;
+    }
+    while (end > begin && std::string_view(")]}>\"'.,;:!?").find(
+                              token[end - 1]) != std::string_view::npos) {
+        --end;
+    }
+    const auto text = std::string_view(token).substr(begin, end - begin);
+    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    const auto pathChar = [&](char c) {
+        return url_detail::alnum(c) || std::string_view("_./-+").find(c) !=
+                                           std::string_view::npos;
+    };
+    // path ":" digits [":" digits]
+    std::size_t at = 0;
+    while (at < text.size() && pathChar(text[at])) {
+        ++at;
+    }
+    const auto path = text.substr(0, at);
+    const auto dot = path.find_last_of('.');
+    if (path.empty() || dot == std::string_view::npos || dot == 0 ||
+        dot + 1 == path.size() || path[dot - 1] == '/' ||
+        path.find_first_of('/', dot) != std::string_view::npos) {
+        return std::nullopt;
+    }
+    for (std::size_t i = dot + 1; i < path.size(); ++i) {
+        if (!url_detail::alnum(path[i])) {
+            return std::nullopt;
+        }
+    }
+    for (int part = 0; part < 2; ++part) {
+        if (at == text.size()) {
+            break;
+        }
+        if (text[at] != ':' || at + 1 == text.size() || !digit(text[at + 1])) {
+            return std::nullopt;
+        }
+        ++at;
+        std::size_t digits = 0;
+        while (at < text.size() && digit(text[at])) {
+            ++at;
+            if (++digits > 9) {
+                return std::nullopt;
+            }
+        }
+        if (part == 0 && at == text.size()) {
+            break;
+        }
+    }
+    if (at != text.size() || text.find(':') == std::string_view::npos) {
+        return std::nullopt;
+    }
+    return url_detail::matchOf(model, cell, *found, begin, end);
 }
 } // namespace frontend

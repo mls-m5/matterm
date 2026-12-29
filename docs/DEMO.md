@@ -15,14 +15,14 @@ The demo is a set of plain files; any static host serves it, there is no
 `matterm-server`, no WebSocket and no login. Build the web client (web/README.md) and
 serve `index.html?demo`, or the generated `demo.html`, which is the same page
 with a marker so no query string is needed. The files it needs: `index.html` (or
-`demo.html`), `index.js`, `index.wasm`, `index.data`, `login.js`, `editors.js`, `style.css`, and
+`demo.html`), `index.js`, `index.wasm`, `index.data`, `login.js`, `editors.js`, `host.js`, `style.css`, `medit/`, and
 `embed.js` for the snippet below. No inline script or style, no cookies, no secrets,
 so a strict Content-Security-Policy is fine where the host allows setting one.
 
 Parameters (`?nointro`, `?noreveal`, `?cmd=`, `?theme=`, `?embed`, `?smooth=`) are in
-web/README.md. Built with medit (`MATTERM_MEDIT_DIR`, docs/EDITOR.md), the demo has
-`edit FILE` (an editor over the terminal) and the page's `matterm.openEditor`; the
-files are then also `editors.js` and the `medit/` folder.
+web/README.md. With medit (built in by default, docs/EDITOR.md) the demo has `edit
+FILE` (an editor over the terminal). A page around the demo's files can add its
+own commands, files and editors: docs/PAGE_API.md.
 
 ### Embedding in a homepage
 

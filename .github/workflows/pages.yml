@@ -35,6 +35,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive # lib/medit, the demo's editor (docs/EDITOR.md)
 
       - name: Install the Emscripten SDK
         run: |
@@ -83,7 +85,7 @@ jobs:
 
       - name: Check the site has what the page loads
         run: |
-          for f in index.html index.js index.wasm index.data login.js editors.js style.css embed.js; do
+          for f in index.html index.js index.wasm index.data login.js editors.js host.js style.css embed.js medit/medit-embed.js medit/medit-embed-core.wasm; do
             test -s "pages/$f" || { echo "missing pages/$f"; exit 1; }
           done
           grep -q 'matterm-static-demo' pages/index.html

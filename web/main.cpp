@@ -82,6 +82,7 @@ struct WebPane {
     int editor = 0;
     bool editorCover = false;
     fakeos::ScriptedProgram *pretend = nullptr; // The demo's, for its editor.
+    int demoId = 0; // The demo's number for web/host.js (its commands and files).
     // Last: it listens to the link above, so it is destroyed first.
     TerminalView terminal;
 
@@ -350,6 +351,30 @@ std::optional<TerminalModel::TextCell> cellInPane(const App &app,
                   clamp);
 }
 
+// Whether source locations open somewhere (web/host.js: the page's
+// openLocation, or matterm's own editor in the demo): then `file.msp:3:5` is a
+// link too.
+bool pageOpensLocations() {
+    return EM_ASM_INT({
+        return window.mattermHostApi && window.mattermHostApi.opensLocations() ? 1 : 0;
+    });
+}
+
+// A URL, or a source location where the page opens them.
+std::optional<UrlMatch> linkAt(const TerminalModel &model,
+                               Selection::Cell cell) {
+    if (auto url = urlAt(model, cell)) {
+        return url;
+    }
+    if (pageOpensLocations()) {
+        if (auto location = sourceLocationAt(model, cell)) {
+            location->location = true;
+            return location;
+        }
+    }
+    return std::nullopt;
+}
+
 // The link under the pointer in a pane, when the gesture asks for local links
 // (Ctrl+hover). Polled after model updates so a stationary pointer cannot keep
 // stale text after output or scrolling.
@@ -367,7 +392,7 @@ std::optional<UrlMatch> hoveredLink(const App &app,
     SDL_GetMouseState(&mx, &my);
     const auto [x, y] = drawablePoint(app, mx, my);
     const auto cell = cellInPane(app, pane, plan, x, y, false);
-    return cell ? urlAt(pane.view().model(), *cell) : std::nullopt;
+    return cell ? linkAt(pane.view().model(), *cell) : std::nullopt;
 }
 
 void forgetLayout();
@@ -1254,18 +1279,27 @@ void handleMouse(App &app, const SDL_Event &event) {
                                                       mod.shift,
                                                       mouseTracking(*pane),
                                                       app.mouseCaptured)
-                              ? urlAt(model, *pm.cell)
+                              ? linkAt(model, *pm.cell)
                               : std::nullopt;
         if (link) {
             app.dragging = false;
             // Keep this in the click path (transient browser user activation),
             // passing data as a string, never interpolating JavaScript source.
-            EM_ASM(
-                {
-                    window.open(
-                        UTF8ToString($0), "_blank", "noopener,noreferrer");
-                },
-                link->text.c_str());
+            if (link->location) {
+                // host.js opens it (the page's editor or matterm's); the text
+                // is data, never code.
+                EM_ASM({ window.mattermHostApi.openLocation(UTF8ToString($0), $1); },
+                       link->text.c_str(),
+                       pane->demoId);
+            }
+            else {
+                EM_ASM(
+                    {
+                        window.open(
+                            UTF8ToString($0), "_blank", "noopener,noreferrer");
+                    },
+                    link->text.c_str());
+            }
         }
         else {
             app.dragging = pm.cell.has_value();
@@ -1502,6 +1536,101 @@ void connectPane(App &app,
 }
 
 // The pretend system (docs/FAKEOS.md), the page's mode without a server.
+// Text from JavaScript made with stringToNewUTF8 (null: empty), freed here.
+std::string takeJsString(void *value) {
+    if (!value) {
+        return {};
+    }
+    std::string text = static_cast<char *>(value);
+    std::free(value);
+    return text;
+}
+
+// The demo pane with host.js's number `demo`; 0: the focused pane if it is a
+// demo, else the first demo pane.
+WebPane *demoPane(App &app, int demo) {
+    if (demo == 0) {
+        if (auto *focused = app.focused(); focused && focused->pretend) {
+            return focused;
+        }
+    }
+    WebPane *found = nullptr;
+    app.workspace->forEachPane([&](PaneId, WebPane &pane, bool) {
+        if (pane.pretend && !found && (demo == 0 || pane.demoId == demo)) {
+            found = &pane;
+        }
+    });
+    return found;
+}
+
+// Commands and files of the page (docs/PAGE_API.md): what web/host.js read
+// from window.mattermHost. Each demo pane runs its own pretend system; its
+// callbacks name it (`demo`) so the page's answers reach that one.
+void configureHost(fakeos::Config &pretend, int demo) {
+    const int commands = EM_ASM_INT({ return window.mattermHostApi.commandCount(); });
+    for (int i = 0; i < commands && i < 64; ++i) {
+        fakeos::HostCommand command;
+        command.name = takeJsString(
+            EM_ASM_PTR({ return stringToNewUTF8(window.mattermHostApi.command($0, "name")); }, i));
+        command.summary = takeJsString(
+            EM_ASM_PTR({ return stringToNewUTF8(window.mattermHostApi.command($0, "summary")); }, i));
+        const auto directory = takeJsString(
+            EM_ASM_PTR({ return stringToNewUTF8(window.mattermHostApi.command($0, "directory")); }, i));
+        if (!directory.empty()) {
+            command.directory = directory;
+        }
+        pretend.host.commands.push_back(std::move(command));
+    }
+    const int files = EM_ASM_INT({ return window.mattermHostApi.fileCount(); });
+    for (int i = 0; i < files && i < 256; ++i) {
+        fakeos::HostFile file;
+        file.path = takeJsString(
+            EM_ASM_PTR({ return stringToNewUTF8(window.mattermHostApi.file($0, "path")); }, i));
+        file.data = takeJsString(
+            EM_ASM_PTR({ return stringToNewUTF8(window.mattermHostApi.file($0, "data")); }, i));
+        file.mode = std::uint16_t(EM_ASM_INT({ return window.mattermHostApi.fileMode($0); }, i));
+        pretend.files.push_back(std::move(file));
+    }
+    if (pretend.host.commands.empty()) {
+        return;
+    }
+    // The arguments go over as one string, separated by the unit separator
+    // (the shell's words cannot contain it: it is a control character).
+    pretend.host.start = [demo](const std::vector<std::string> &args,
+                                const std::string &cwd,
+                                int columns,
+                                int rows) {
+        std::string joined;
+        for (const auto &arg : args) {
+            if (!joined.empty()) {
+                joined += '\x1f';
+            }
+            joined += arg;
+        }
+        EM_ASM({ window.mattermHostApi.start($0, UTF8ToString($1), UTF8ToString($2), $3, $4); },
+               demo,
+               joined.c_str(),
+               cwd.c_str(),
+               columns,
+               rows);
+    };
+    pretend.host.interrupt = [demo] {
+        EM_ASM({ window.mattermHostApi.interrupt($0); }, demo);
+    };
+    pretend.host.input = [demo](const std::string &text, bool eof) {
+        EM_ASM({ window.mattermHostApi.input($0, UTF8ToString($1), $2 != 0); },
+               demo,
+               text.c_str(),
+               eof ? 1 : 0);
+    };
+    pretend.host.resize = [demo](int columns, int rows) {
+        EM_ASM({ window.mattermHostApi.resize($0, $1, $2); }, demo, columns, rows);
+    };
+    pretend.host.reset = [demo] {
+        EM_ASM({ window.mattermHostApi.reset($0); }, demo);
+    };
+}
+
 void startDemoPane(WebPane &pane) {
     pane.terminal.detach();
     ScriptedLink::Config config;
@@ -1607,6 +1736,9 @@ void startDemoPane(WebPane &pane) {
         }
     };
 #endif
+    static int lastDemo = 0;
+    pane.demoId = ++lastDemo;
+    configureHost(pretend, pane.demoId);
     auto program = std::make_unique<fakeos::ScriptedProgram>(pretend);
     gChat = program.get();
     pane.pretend = program.get();
@@ -2257,7 +2389,11 @@ void frame(void *data) {
 extern "C" EMSCRIPTEN_KEEPALIVE void matterm_chat_event(int kind,
                                                         const char *data) {
     if (gChat && gApp) {
-        gChat->chatEvent(kind, data ? data : "");
+        using Event = fakeos::ScriptedProgram::Event;
+        gChat->post(kind == 0   ? Event::ChatOpened
+                    : kind == 1 ? Event::ChatLine
+                                : Event::ChatClosed,
+                    data ? data : "");
         gApp->activeUntil = SDL_GetTicks64() + 500;
     }
 }
@@ -2371,12 +2507,109 @@ extern "C" EMSCRIPTEN_KEEPALIVE void matterm_key(const char *name, int mods) {
     }
 }
 
+// ---- the page's commands and files (web/host.js, docs/PAGE_API.md) ----
+
+// A run of a host command in demo `demo` reports: kind 0 output (`data`), 1 it
+// ended (`data`: the exit code), 2 it takes typed lines (`data` "1") or not
+// ("0"). Kind 3 types the command line `data` at the prompt (demo 0: the
+// focused demo pane). Handled at that pane's next tick.
+extern "C" EMSCRIPTEN_KEEPALIVE void matterm_host_event(int demo,
+                                                        int kind,
+                                                        const char *data) {
+    if (!gApp || kind < 0 || kind > 3) {
+        return;
+    }
+    auto *pane = demoPane(*gApp, demo);
+    if (!pane) {
+        return;
+    }
+    using Event = fakeos::ScriptedProgram::Event;
+    pane->pretend->post(kind == 0   ? Event::HostOutput
+                        : kind == 1 ? Event::HostExit
+                        : kind == 2 ? Event::HostInput
+                                    : Event::HostLine,
+                        data ? data : "");
+    gApp->activeUntil = SDL_GetTicks64() + 500;
+}
+
+// A file of demo `demo`'s pretend system, relative to its shell's directory:
+// its text, or for a directory its entries one per line (directories end in
+// '/'); null when it does not exist or the user may not read it. The caller
+// frees it.
+extern "C" EMSCRIPTEN_KEEPALIVE char *matterm_host_read(int demo, const char *path) {
+    auto *pane = gApp && path ? demoPane(*gApp, demo) : nullptr;
+    if (!pane) {
+        return nullptr;
+    }
+    auto &system = pane->pretend->system();
+    const auto absolute = fakeos::VirtualFs::normalize(system.world().cwd, path);
+    const auto *node = system.files().find(absolute);
+    if (!node || !system.files().canRead(*node, system.world().user)) {
+        return nullptr;
+    }
+    std::string text;
+    if (node->directory) {
+        for (const auto &[name, child] : system.files().list(absolute)) {
+            text += name + (child->directory ? "/\n" : "\n");
+        }
+    }
+    else {
+        text = node->data;
+    }
+    auto *copy = static_cast<char *>(std::malloc(text.size() + 1));
+    std::memcpy(copy, text.c_str(), text.size() + 1);
+    return copy;
+}
+
+// Writes (`remove` 0) or removes (1) a file in every demo pane's pretend
+// system, as the user, creating missing directories when writing: the page's
+// files stay the same everywhere. Returns null, or why it failed (the first
+// pane's reason).
+extern "C" EMSCRIPTEN_KEEPALIVE const char *matterm_host_file(int remove,
+                                                             const char *path,
+                                                             const char *data) {
+    if (!gApp || !path) {
+        return "no pretend system";
+    }
+    const char *failed = "no pretend system";
+    bool any = false;
+    gApp->workspace->forEachPane([&](PaneId, WebPane &pane, bool) {
+        if (!pane.pretend) {
+            return;
+        }
+        auto &system = pane.pretend->system();
+        const auto e = remove ? system.hostRemove(path)
+                              : system.hostWrite(path, data ? data : "");
+        if (!any) {
+            failed = e == fakeos::VirtualFs::Error::None ? nullptr
+                                                         : fakeos::VirtualFs::message(e);
+            any = true;
+        }
+    });
+    gApp->activeUntil = SDL_GetTicks64() + 500;
+    return failed;
+}
+
+// The size of demo `demo`'s terminal (0: the focused pane's), columns << 16 |
+// rows; 0 when there is none.
+extern "C" EMSCRIPTEN_KEEPALIVE int matterm_size(int demo) {
+    if (!gApp) {
+        return 0;
+    }
+    WebPane *pane = demo == 0 ? gApp->focused() : demoPane(*gApp, demo);
+    if (!pane) {
+        return 0;
+    }
+    const auto &model = pane->view().model();
+    return int(model.columns()) << 16 | int(model.rows());
+}
+
 // ---- editors (web/editors.js) ----
 
 // A pane for editor `id` (the page's matterm.openEditor): beside the focused
-// pane (where 0), below it (1) or in a new tab (2). The new pane has the
-// focus. Returns its id, or 0 when there is no room.
-extern "C" EMSCRIPTEN_KEEPALIVE int matterm_editor_pane(int id, int where) {
+// pane (where 0), below it (1) or in a new tab (2, titled `title`). The new
+// pane has the focus. Returns its id, or 0 when there is no room.
+extern "C" EMSCRIPTEN_KEEPALIVE int matterm_editor_pane(int id, int where, const char *title) {
     if (!gApp || id <= 0 || editorPane(*gApp, id) != 0) {
         return 0;
     }
@@ -2389,6 +2622,10 @@ extern "C" EMSCRIPTEN_KEEPALIVE int matterm_editor_pane(int id, int where) {
     app.pendingEditor = 0;
     if (outcome == Outcome::Ignored) {
         return 0;
+    }
+    if (where == 2 && title && *title) {
+        // A tab of its own is named after its file.
+        app.workspace->setUserTitle(app.workspace->activeIndex(), title);
     }
     layoutChanged(app, false);
     return int(editorPane(app, id));
@@ -2430,7 +2667,11 @@ extern "C" EMSCRIPTEN_KEEPALIVE void matterm_editor_event(int id,
             app.lastSignature.reset();
         }
         if (pane->pretend) {
-            pane->pretend->chatEvent(kind, text ? text : "");
+            using Event = fakeos::ScriptedProgram::Event;
+            pane->pretend->post(kind == 3   ? Event::EditorSaved
+                                : kind == 4 ? Event::EditorClosed
+                                            : Event::EditorFailed,
+                                text ? text : "");
         }
         return;
     }
@@ -2599,6 +2840,7 @@ int main() {
     SDL_StartTextInput();
     // The page's matterm.openEditor may be used from now on.
     EM_ASM({ window.mattermEditors.ready($0); }, app.layoutKeys() ? 1 : 0);
+    EM_ASM({ window.mattermHostApi.ready($0, $1); }, app.url.empty() ? 1 : 0, MATTERM_MEDIT);
     app.last = SDL_GetTicks64();
     emscripten_set_main_loop_arg(frame, &app, 0, 1);
     return 0;

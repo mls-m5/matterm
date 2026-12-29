@@ -12,11 +12,12 @@ Two ways to get one:
   `emacs` say so. Without medit on the page `edit` does not exist and they keep
   their old answer.
 - **The page's own script**: a pane of its own, beside the focused terminal, below
-  it or in a new tab.
+  it or in a new tab. The page's other functions (commands, files, source
+  locations that open in the editor) are in PAGE_API.md.
 
 ```js
 const editor = await matterm.openEditor("notes.md", "# Notes\n", {
-    where: "right",   // "right" (default), "below" or "tab"
+    where: "right",   // default: "right", on a phone "tab"; or "below"
     keymap: "vim",    // anything else is passed to medit.create
 });
 editor.text();               // the text now
@@ -24,6 +25,7 @@ editor.text("new text");     // replaces it
 editor.onChange(text => …);  // while typing (medit: at most every 300 ms)
 editor.onSave(text => …);    // Ctrl+S
 editor.onClose(text => …);   // Ctrl+Q, close(), or its pane closed
+editor.goto(12, 5);          // the cursor there
 editor.focus();
 editor.close();
 ```
@@ -46,21 +48,26 @@ in an `<iframe>` cannot reach it.
 
 ## Building it in
 
-```
-emcmake cmake -S web -B build-web -DMATTERM_MEDIT_DIR=<medit's build>/embed
-cmake --build build-web
-```
+medit is built in by default from the submodule `lib/medit`
+(`git submodule update --init --recursive lib/medit`): the web build builds its
+`medit-embed` target with the same Emscripten toolchain and copies it to
+`site/medit/`. `-DMATTERM_MEDIT=OFF` leaves it out (a page that embeds matterm
+without an editor); `-DMATTERM_MEDIT_DIR=<medit's build>/embed` uses a medit
+built elsewhere. A page can load medit from elsewhere by setting
+`window.mattermMeditScript` to the script's address before the first editor; it
+must be allowed by the page's Content-Security-Policy (the server's allows only
+its own origin, `'self'`). There is no query parameter for it: a page address
+must not be able to load a script.
 
-`MATTERM_MEDIT_DIR` is the folder medit's `medit-embed` target writes
-(`medit-embed.js`, `medit-embed-core.js`, `medit-embed-core.wasm`, `fonts/`). It is
-copied to `site/medit/`. A page can load medit from elsewhere by setting
-`window.mattermMeditScript` to the script's address before the first editor; it must
-be allowed by the page's Content-Security-Policy (the server's allows only its own
-origin, `'self'`). There is no query parameter for it: a page address must not be
-able to load a script.
+medit is loaded only when the first editor opens, so a page that never opens one
+does not download it (about 2 MB).
 
-medit needs a build from 2026-12-29 or later, which refits its canvas when the
-canvas alone changes size (a pane is resized, not the window).
+## Layout
+
+Beside the terminal (the default on a computer) the framed window grows wider
+(`body.editing` in style.css, up to 1800 px) and is split in the middle; its
+rounded frame clips both halves. On a phone or a window narrower than 800 px the
+editor gets a tab of its own, named after its file, that fills the screen.
 
 ## How it works
 

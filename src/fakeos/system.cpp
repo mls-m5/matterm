@@ -115,9 +115,12 @@ void System::freshWorld() {
     fresh.bootUnix = config_.unixTime;
     fresh.chat = config_.chat;
     fresh.editor = config_.editor;
+    fresh.host = config_.host;
     fresh.now = world_.now;
     seedWorld(fresh);
+    seedHost(fresh, config_.files);
     world_ = std::move(fresh);
+    shell_.dropRest();
     refreshUptimeFile();
     line_.clear();
     cursor_ = 0;
@@ -805,6 +808,9 @@ void System::afterCommand() {
         freshWorld();
         out_ += kClearScreen;
         out_ += "The system was restored to its first state.\r\n";
+        if (world_.host.reset) {
+            world_.host.reset();
+        }
     }
     if (world_.exitRequest) {
         exitCode_ = *world_.exitRequest;
@@ -894,6 +900,16 @@ void System::endProgram() {
     }
     if (wasIntro) {
         showWelcome();
+    }
+    else if (shell_.hasRest()) {
+        // The rest of the command line that started the program.
+        const auto mark = out_.size();
+        out_ += shell_.resume();
+        const bool held = out_.size() > mark;
+        afterCommand();
+        if (held && !program_) {
+            queueOutput(mark);
+        }
     }
     else {
         showPrompt();
@@ -1076,6 +1092,61 @@ Reaction System::editorClosed(std::string_view text) {
 
 Reaction System::editorFailed(std::string_view reason) {
     return external("editor-failed", reason);
+}
+
+Reaction System::hostOutput(std::string_view text) {
+    return programName_ == "host" ? external("output", text) : take();
+}
+
+VirtualFs::Error System::hostWrite(const std::string &path,
+                                   const std::string &data) {
+    const auto absolute = world_.path(path);
+    const auto parent = VirtualFs::parentOf(absolute);
+    if (!world_.fs.find(parent)) {
+        if (const auto e =
+                world_.fs.mkdir(parent, world_.user, world_.unixNow(), true);
+            e != VirtualFs::Error::None) {
+            return e;
+        }
+    }
+    return world_.fs.write(absolute, data, world_.user, world_.unixNow());
+}
+
+VirtualFs::Error System::hostRemove(const std::string &path) {
+    return world_.fs.remove(world_.path(path), world_.user, true);
+}
+
+Reaction System::hostExit(int code) {
+    return programName_ == "host" ? external("exit", std::to_string(code))
+                                  : take();
+}
+
+Reaction System::hostInput(bool on) {
+    return programName_ == "host" ? external("input", on ? "1" : "0")
+                                  : take();
+}
+
+Reaction System::hostTypeLine(std::string_view line) {
+    if (program_ || exitCode_ || !reveal_.empty() || autoTyping_ ||
+        answering_) {
+        return take();
+    }
+    // One entry per code point, as insert() keeps them; control characters
+    // are dropped.
+    line_.clear();
+    for (std::size_t i = 0; i < line.size();) {
+        const auto lead = static_cast<unsigned char>(line[i]);
+        const std::size_t size = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3
+                               : lead >= 0xc0 ? 2 : 1;
+        if (lead >= 0x20) {
+            line_.emplace_back(line.substr(i, size));
+        }
+        i += size;
+    }
+    cursor_ = line_.size();
+    redrawLine();
+    submit();
+    return take();
 }
 
 std::optional<Time> System::nextDeadline() const {

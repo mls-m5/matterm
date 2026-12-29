@@ -5,6 +5,7 @@
 #include <string>
 
 namespace {
+using frontend::sourceLocationAt;
 using frontend::urlAt;
 using frontend::validHttpUrl;
 
@@ -12,6 +13,12 @@ std::string detected(std::u32string_view input, std::size_t column = 2) {
     TerminalModel model(input.size() + 2, 2);
     model.write(input);
     const auto link = urlAt(model, {0, column});
+    return link ? link->text : "<none>";
+}
+std::string location(std::u32string_view input, std::size_t column) {
+    TerminalModel model(input.size() + 2, 2);
+    model.write(input);
+    const auto link = sourceLocationAt(model, {0, column});
     return link ? link->text : "<none>";
 }
 } // namespace
@@ -229,6 +236,34 @@ TEST_CASE(
     TerminalModel model(10, 2);
     EXPECT(!urlAt(model, {0, 0}));
     EXPECT(!urlAt(model, {1, 9}));
+}
+
+TEST_CASE("Source locations are detected with a line and an optional column") {
+    EXPECT_EQ(location(U"[src/main.msp:13:5] 3 + 4 = 7", 3), "src/main.msp:13:5");
+    EXPECT_EQ(location(U"    at demo.big (demo.msp:4:5)", 20), "demo.msp:4:5");
+    EXPECT_EQ(location(U"error at /home/guest/a_b-c.msp:12", 12),
+              "/home/guest/a_b-c.msp:12");
+    EXPECT_EQ(location(U"see x.cpp:7, then", 5), "x.cpp:7");
+    TerminalModel model(40, 2);
+    model.write(U"(demo.msp:4:5)");
+    const auto link = sourceLocationAt(model, {0, 3});
+    EXPECT(bool(link));
+    EXPECT_EQ(link->cells.anchor.column, 1u);
+    EXPECT_EQ(link->cells.end.column, 12u);
+    EXPECT(!sourceLocationAt(model, {0, 0})); // on the bracket
+    EXPECT(!sourceLocationAt(model, {0, 13}));
+}
+
+TEST_CASE("Words that only look like locations are not source locations") {
+    EXPECT_EQ(location(U"demo.msp", 2), "<none>");          // no line
+    EXPECT_EQ(location(U"demo:12", 2), "<none>");           // no extension
+    EXPECT_EQ(location(U"demo.msp:x", 2), "<none>");        // no number
+    EXPECT_EQ(location(U"demo.msp:1:2:3", 2), "<none>");    // too many parts
+    EXPECT_EQ(location(U"12:30", 2), "<none>");             // a time
+    EXPECT_EQ(location(U"a.b/c:3", 2), "<none>");           // a slash after the dot
+    EXPECT_EQ(location(U"x.msp:1234567890", 2), "<none>");  // absurd line
+    EXPECT_EQ(location(U"java\"script.msp:3", 2), "<none>"); // an embedded quote
+    EXPECT_EQ(location(U"https://example.test/a.msp:3", 4), "<none>");
 }
 
 TEST_SUIT_END

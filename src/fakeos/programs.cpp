@@ -20,6 +20,7 @@ const std::vector<ProgramInfo> &programs() {
         {"snow", makeSnow, "quiet snowfall"},
         {"life", makeLife, "cells live and die"},
         {"sl", makeTrain, "a steam locomotive"},
+        {"host", makeHostCommand, "a command the host runs"},
     };
     return table;
 }
