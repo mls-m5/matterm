@@ -45,6 +45,21 @@ const check = (name, ok, detail) => {
   check('edit shows an editor over the terminal', shown.length === 1 && !shown[0].hidden && shown[0].canvas,
     JSON.stringify(shown));
   check('it covers the whole pane', shown.length === 1 && shown[0].w > 900 && shown[0].h > 550, JSON.stringify(shown));
+  // The window stays still under it: no class or size that changes by itself
+  // (a toggle without a boolean once flipped them every frame).
+  const steady = await page.evaluate(() => new Promise(done => {
+    const seen = new Set();
+    let n = 0;
+    const step = () => {
+      const e = document.querySelector('.matterm-editor');
+      seen.add(document.body.className + '|' + document.getElementById('window').getBoundingClientRect().width +
+        '|' + (e && e.style.width));
+      if (++n < 30) requestAnimationFrame(step); else done([...seen]);
+    };
+    requestAnimationFrame(step);
+  }));
+  check('the window and the editor stay still while editing', steady.length === 1 && !steady[0].includes('editing'),
+    JSON.stringify(steady));
   check('the editor has the keyboard', shown.length === 1 && shown[0].focused === 'TEXTAREA', JSON.stringify(shown));
   await page.keyboard.press('Control+End');
   await page.keyboard.press('End');

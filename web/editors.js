@@ -272,8 +272,9 @@
   function markEditing() {
     let shown = false;
     editors.forEach(function (record) {
-      shown = shown || (record.pane && record.host && !record.host.hidden);
+      shown = shown || !!(record.pane && record.host && !record.host.hidden);
     });
+    // A boolean: toggle(name, undefined) would flip the class every time.
     if (document.body.classList.contains("editing") !== shown) {
       document.body.classList.toggle("editing", shown);
       window.dispatchEvent(new Event("resize")); // login.js sizes the frame again.
