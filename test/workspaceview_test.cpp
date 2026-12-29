@@ -1,5 +1,6 @@
 #include "mls-unit-test/unittest.h"
 #include "ui/commandpalette.h"
+#include "mouseroute.h"
 #include "workspaceview.h"
 
 #include <set>
@@ -986,6 +987,45 @@ TEST_CASE("Mouse: a click on an entry runs it, outside closes, the rest is swall
     EXPECT_EQ(r.space.tabCount(), std::size_t(2)); // Nothing ran.
     EXPECT(r.view.mouse(r.at(500, 400, MouseInput::Type::Up)).pane.has_value() ||
            !r.view.hasLayer()); // Mouse works for the panes again.
+}
+
+TEST_CASE("A right-click menu opens at the pointer, highlights under it and lets go of the pane") {
+    Rig r;
+    r.split();
+    r.view.sync(0);
+    const FramePlan before = r.view.plan();
+    EXPECT_EQ(before.panes.size(), std::size_t(2));
+    const PanePlan left = before.panes[0].rect.x < before.panes[1].rect.x ? before.panes[0] : before.panes[1];
+    const PanePlan right = left.id == before.panes[0].id ? before.panes[1] : before.panes[0];
+    // The right press goes to the left pane, which then opens the menu there.
+    const int x = left.rect.x + 40, y = left.rect.y + 100;
+    const MouseResult press = r.view.mouse(r.at(x, y, MouseInput::Type::Down, MouseInput::Button::Right));
+    EXPECT(press.pane && press.pane->pane == left.id);
+    r.view.pushLayer(paneMenu(false, x, y));
+    const PixelRect box = r.view.plan().layers[0].rect;
+    EXPECT_EQ(box.x, 40 / 8 * 8); // The corner is the pointer's cell.
+    EXPECT_EQ(box.y, (left.rect.y + 100) / 16 * 16);
+    EXPECT(r.view.mouse(r.at(x, y, MouseInput::Type::Up, MouseInput::Button::Right)).consumed);
+    EXPECT(r.view.hasLayer()); // The release of the opening click keeps it.
+    // Moving over Paste (second row) highlights it; over the disabled Copy not.
+    const MouseResult hover =
+        r.view.mouse(r.at(box.x + 20, box.y + 2 * 16 + 4, MouseInput::Type::Move, MouseInput::Button::None));
+    EXPECT(hover.consumed && !hover.changed); // Paste already is (Copy is disabled).
+    EXPECT(!r.view.mouse(r.at(box.x + 20, box.y + 16 + 4, MouseInput::Type::Move, MouseInput::Button::None)).changed);
+    // A right click elsewhere dismisses it; a press in the other pane is that pane's.
+    const MouseResult outside = r.view.mouse(r.at(right.rect.x + 40, right.rect.y + 40, MouseInput::Type::Down,
+                                                  MouseInput::Button::Right));
+    EXPECT(outside.consumed && outside.changed && !outside.pane);
+    EXPECT(!r.view.hasLayer());
+    const MouseResult next = r.view.mouse(r.at(right.rect.x + 40, right.rect.y + 40));
+    EXPECT(next.pane && next.pane->pane == right.id);
+
+    // Near the window's corner the menu moves in to fit.
+    r.view.pushLayer(paneMenu(true, 1199, 799));
+    const PixelRect corner = r.view.plan().layers[0].rect;
+    EXPECT(corner.x + corner.w <= 1200 && corner.y + corner.h <= 800);
+    const MouseResult paste = r.view.mouse(r.at(corner.x + 20, corner.y + 2 * 16 + 4));
+    EXPECT(paste.action == menuaction::paste && !r.view.hasLayer());
 }
 
 TEST_CASE("The strip can end in a button that asks for the palette") {

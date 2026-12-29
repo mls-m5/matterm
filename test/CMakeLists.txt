@@ -212,6 +212,12 @@ if(BUILD_TESTING)
     target_link_libraries(inputencoder_test PRIVATE matterm::vt)
     add_test(NAME input_encoder COMMAND inputencoder_test)
 
+    add_executable(mouseroute_test mouseroute_test.cpp)
+    target_link_libraries(mouseroute_test PRIVATE mls_unit_test_main)
+    target_include_directories(mouseroute_test PRIVATE ${PROJECT_SOURCE_DIR}/src/frontend)
+    target_link_libraries(mouseroute_test PRIVATE cellbuffer matterm::vt)
+    add_test(NAME mouse_route COMMAND mouseroute_test)
+
     add_executable(protocol_test protocol_test.cpp)
     target_link_libraries(protocol_test PRIVATE mls_unit_test_main)
     target_link_libraries(protocol_test PRIVATE matterm::protocol)

@@ -40,6 +40,21 @@ public:
     virtual LayerOutcome click(int column, int row) = 0;
     // The wheel; positive amounts scroll up (towards the start).
     virtual void wheel(double amount) = 0;
+    // The pointer moved over a cell of the grid (no button); true: draw again.
+    virtual bool hover(int column, int row) {
+        (void)column;
+        (void)row;
+        return false;
+    }
+    // Where the layer opens, in window pixels (its top left corner, moved in to
+    // fit the window), e.g. at the pointer for a menu. None: centred at the top.
+    struct Anchor {
+        int x = 0;
+        int y = 0;
+    };
+    virtual std::optional<Anchor> anchor() const {
+        return std::nullopt;
+    }
 };
 
 } // namespace frontend::ui

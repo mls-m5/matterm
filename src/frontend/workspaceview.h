@@ -315,7 +315,12 @@ public:
     // ---- layers (overlays) ----
     // The top layer takes keys, clicks and the wheel before anything else; a click
     // outside it closes it. The owner builds the layer (see ui::CommandPalette).
-    void pushLayer(std::unique_ptr<ui::Layer> layer) { layers_.push_back(std::move(layer)); }
+    void pushLayer(std::unique_ptr<ui::Layer> layer) {
+        // A layer opened by a press (the right-click menu) takes its release:
+        // the press must not leave a selection drag owning later clicks.
+        if (drag_ == Drag::Selecting) endDrag();
+        layers_.push_back(std::move(layer));
+    }
     bool hasLayer() const { return !layers_.empty(); }
     void closeLayers() { layers_.clear(); }
 
@@ -965,8 +970,12 @@ private:
         p.columns = std::clamp(size.columns, 1, windowColumns);
         p.rows = std::clamp(size.rows, 1, windowRows);
         layer.resize(p.columns, p.rows);
-        const int column = (windowColumns - p.columns) / 2;
-        const int row = std::min(1, windowRows - p.rows);
+        int column = (windowColumns - p.columns) / 2;
+        int row = std::min(1, windowRows - p.rows);
+        if (const auto at = layer.anchor()) {
+            column = std::clamp(at->x / metrics_.cellWidth, 0, windowColumns - p.columns);
+            row = std::clamp(at->y / metrics_.cellHeight, 0, windowRows - p.rows);
+        }
         p.rect = {column * metrics_.cellWidth, row * metrics_.cellHeight, p.columns * metrics_.cellWidth,
                   p.rows * metrics_.cellHeight};
         return p;
@@ -1002,8 +1011,23 @@ private:
         MouseResult r;
         r.consumed = true;
         const Placed placed = place(*layers_.back());
-        if (in.type != MouseInput::Type::Down || in.button != MouseInput::Button::Left) return r;
-        if (Layout::contains(placed.rect, in.x, in.y)) {
+        const bool over = Layout::contains(placed.rect, in.x, in.y);
+        if (in.type == MouseInput::Type::Move && over) {
+            r.changed = layers_.back()->hover((in.x - placed.rect.x) / metrics_.cellWidth,
+                                              (in.y - placed.rect.y) / metrics_.cellHeight);
+            return r;
+        }
+        if (in.type != MouseInput::Type::Down) return r;
+        if (in.button != MouseInput::Button::Left) {
+            // Another button outside dismisses it too (a right click elsewhere
+            // closes the right-click menu); inside it does nothing.
+            if (!over) {
+                layers_.pop_back();
+                r.changed = true;
+            }
+            return r;
+        }
+        if (over) {
             const int column = (in.x - placed.rect.x) / metrics_.cellWidth;
             const int row = (in.y - placed.rect.y) / metrics_.cellHeight;
             applyOutcome(layers_.back()->click(column, row), r);

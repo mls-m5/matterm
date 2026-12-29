@@ -6,6 +6,8 @@
 //                  "Run in background" is added as one more button when it exists)
 //   TextPrompt     one line of text ("Save session as...", "Rename tab...")
 //   PickList       a list to choose from ("Open session...")
+//   ContextMenu    a few short entries at the pointer (the right-click menu of a pane), some
+//                  of which may be greyed out
 // What they answer is `LayerOutcome::action`: a button's own action id, or, for the prompt, the
 // prefix followed by the text, and for the list the item's action id.
 #include "layer.h"
@@ -364,6 +366,112 @@ private:
     std::vector<Item> items_;
     std::string empty_;
     ListView list_;
+    int columns_ = 0;
+    int rows_ = 0;
+};
+
+// A small menu that opens at a point (the pointer of a right click) with no
+// title: one entry a row, chosen with a click, or Up/Down and Enter. A disabled
+// entry is drawn dim and cannot be chosen (Copy without a selection).
+class ContextMenu final : public Layer {
+public:
+    struct Item {
+        std::string label;
+        std::string action; // LayerOutcome::action when chosen
+        bool enabled = true;
+    };
+    ContextMenu(std::vector<Item> items, Anchor at)
+        : items_(std::move(items))
+        , at_(at) {
+        selected_ = next(items_.size(), +1);
+    }
+
+    // The highlighted entry; items().size() when none can be chosen.
+    std::size_t selected() const { return selected_; }
+
+    CellSize wanted(int windowColumns, int windowRows) const override {
+        int widest = 0;
+        for (const auto &item : items_) widest = std::max(widest, int(item.label.size()));
+        return {std::min(windowColumns, widest + 4), std::min(windowRows, int(items_.size()) + 2)};
+    }
+    void resize(int columns, int rows) override {
+        columns_ = std::max(columns, 0);
+        rows_ = std::max(rows, 0);
+    }
+    void render(CellBuffer &cells, CursorState &cursor) const override {
+        cursor.visible = false;
+        if (columns_ < 3 || rows_ < 3) return;
+        using namespace dialog_detail;
+        frame(cells, columns_, rows_);
+        for (std::size_t i = 0; i < items_.size() && int(i) < rows_ - 2; ++i) {
+            const int y = 1 + int(i);
+            const Rgb8 bg = i == selected_ ? kSelected : kBackground;
+            for (int x = 1; x < columns_ - 1; ++x) cells.at(std::size_t(x), std::size_t(y)) = FChar{U' ', kFg, bg};
+            std::u32string label;
+            for (const char c : items_[i].label) {
+                const auto u = static_cast<unsigned char>(c);
+                label += (u < 0x20 || u >= 0x7f) ? U'?' : char32_t(u);
+            }
+            cells.draw(2, y, label.substr(0, std::size_t(std::max(columns_ - 3, 0))),
+                       items_[i].enabled ? kFg : kDim, bg);
+        }
+    }
+    LayerOutcome key(const KeyChord &chord) override {
+        LayerOutcome out;
+        if (chord.ctrl || chord.alt) return out;
+        switch (chord.key) {
+        case keys::Escape:
+            out.close = true;
+            return out;
+        case keys::Enter:
+            return choose(selected_);
+        case keys::Up:
+            selected_ = next(selected_, -1);
+            return out;
+        case keys::Down:
+        case keys::Tab:
+            selected_ = next(selected_, +1);
+            return out;
+        default:
+            return out;
+        }
+    }
+    LayerOutcome click(int column, int row) override {
+        if (column < 1 || column >= columns_ - 1 || row < 1 || row >= rows_ - 1) return {};
+        return choose(std::size_t(row - 1));
+    }
+    bool hover(int column, int row) override {
+        if (column < 1 || column >= columns_ - 1 || row < 1 || row >= rows_ - 1) return false;
+        const auto index = std::size_t(row - 1);
+        if (index >= items_.size() || !items_[index].enabled || index == selected_) return false;
+        selected_ = index;
+        return true;
+    }
+    void wheel(double) override {}
+    std::optional<Anchor> anchor() const override { return at_; }
+
+private:
+    // The next enabled entry from `from` in `step` direction, wrapping; from
+    // items_.size() the first (or last) one; items_.size() when none is enabled.
+    std::size_t next(std::size_t from, int step) const {
+        const std::size_t n = items_.size();
+        for (std::size_t tried = 1; tried <= n; ++tried) {
+            const std::size_t start = from >= n ? (step > 0 ? n - 1 : 0) : from;
+            const std::size_t i = step > 0 ? (start + tried) % n : (start + n - tried % n) % n;
+            if (items_[i].enabled) return i;
+        }
+        return n;
+    }
+    LayerOutcome choose(std::size_t index) const {
+        LayerOutcome out;
+        if (index >= items_.size() || !items_[index].enabled) return out; // Stays open.
+        out.close = true;
+        out.action = items_[index].action;
+        return out;
+    }
+    std::vector<Item> items_;
+    Anchor at_;
+    std::size_t selected_ = 0;
     int columns_ = 0;
     int rows_ = 0;
 };

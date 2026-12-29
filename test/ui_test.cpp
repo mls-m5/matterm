@@ -504,4 +504,55 @@ TEST_CASE("A dialog text keeps its line breaks") {
     EXPECT_EQ(ui::dialog_detail::wrap("a\n\nb", 40).size(), std::size_t(3));
 }
 
+TEST_CASE("A context menu chooses enabled entries only and opens at its anchor") {
+    ContextMenu menu({{"Copy", "copy", false}, {"Paste", "paste", true}, {"Select all", "all", true}},
+                     Layer::Anchor{40, 80});
+    EXPECT(menu.anchor().has_value() && menu.anchor()->x == 40 && menu.anchor()->y == 80);
+    const auto size = menu.wanted(80, 24);
+    EXPECT_EQ(size.columns, 14); // "Select all" and a border with a space each side.
+    EXPECT_EQ(size.rows, 5);
+    menu.resize(size.columns, size.rows);
+    EXPECT_EQ(menu.selected(), std::size_t(1)); // Copy is disabled: Paste first.
+    CellBuffer cells(std::size_t(size.columns), std::size_t(size.rows));
+    CursorState cursor;
+    menu.render(cells, cursor);
+    EXPECT(!cursor.visible);
+    EXPECT(rowText(cells, 1).find("Copy") != std::string::npos);
+    EXPECT(rowText(cells, 2).find("Paste") != std::string::npos);
+    EXPECT(cells.at(2, 1).foreground.r != cells.at(2, 2).foreground.r); // Copy is dim.
+
+    // A click on a disabled entry does nothing and keeps the menu.
+    const LayerOutcome disabled = menu.click(3, 1);
+    EXPECT(!disabled.close && disabled.action.empty());
+    EXPECT(!menu.hover(3, 1)); // Nor can it be highlighted.
+    EXPECT(menu.hover(3, 3));
+    EXPECT_EQ(menu.selected(), std::size_t(2));
+    EXPECT(!menu.hover(3, 3)); // Already highlighted: nothing to redraw.
+    EXPECT(!menu.hover(0, 3)); // The border.
+
+    // Keys skip the disabled entry and wrap.
+    menu.key({keys::Down, false, false, false});
+    EXPECT_EQ(menu.selected(), std::size_t(1));
+    menu.key({keys::Up, false, false, false});
+    EXPECT_EQ(menu.selected(), std::size_t(2));
+    const LayerOutcome entered = menu.key({keys::Enter, false, false, false});
+    EXPECT(entered.close && entered.action == "all");
+    const LayerOutcome clicked = menu.click(3, 2);
+    EXPECT(clicked.close && clicked.action == "paste");
+    EXPECT(menu.key({keys::Escape, false, false, false}).close);
+    EXPECT(menu.click(0, 0).action.empty());
+
+    ContextMenu none({{"Copy", "copy", false}}, Layer::Anchor{});
+    EXPECT_EQ(none.selected(), std::size_t(1)); // Nothing to choose.
+    EXPECT(none.key({keys::Enter, false, false, false}).action.empty());
+    for (int c = 0; c <= 6; ++c) { // Tiny windows draw without going out of the grid.
+        for (int r = 0; r <= 4; ++r) {
+            const auto sz = menu.wanted(c, r);
+            menu.resize(sz.columns, sz.rows);
+            CellBuffer grid(std::size_t(std::max(sz.columns, 0)), std::size_t(std::max(sz.rows, 0)));
+            menu.render(grid, cursor);
+        }
+    }
+}
+
 TEST_SUIT_END
