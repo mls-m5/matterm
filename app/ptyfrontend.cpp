@@ -829,6 +829,8 @@ int runPtyFrontend(const char *font,
     MouseCapture capture; // The buttons whose press the program got (mouseroute.h).
     PaneId capturedPane = 0;
     std::optional<std::pair<int, int>> lastMouseCell;
+    std::optional<std::pair<int, int>> dragPointer; // Where a selection drag is held (view pixels).
+    Uint64 nextDragScroll = 0;                      // Its next auto-scroll step (mouseroute.h).
     bool skipText = false;
     Uint64 lastFrame = SDL_GetTicks64();
 
@@ -3492,20 +3494,43 @@ int runPtyFrontend(const char *font,
             break;
         case 20: {
             expectThat(!wv.hasLayer(), "Escape closes the pane menu");
+            auto *pane = workspace.focusedPane();
+            expectThat(pane && pane->v.model().viewport().atTail() &&
+                           pane->v.model().historySize() > 0,
+                       "the pane has scrollback and shows its newest rows");
+            // A selection dragged above the pane and held there.
+            pushMouse(SDL_MOUSEBUTTONDOWN, smokeMousePane.x + smokeMousePane.w / 2,
+                      smokeMousePane.y + smokeMousePane.h / 2);
+            pushMouse(SDL_MOUSEMOTION, smokeMousePane.x + smokeMousePane.w / 2,
+                      smokeMousePane.y - 2 * backend.cellHeight());
+            later(500);
+            break;
+        }
+        case 21: {
+            auto *pane = workspace.focusedPane();
+            expectThat(pane && !pane->v.model().viewport().atTail() && pane->v.selection &&
+                           pane->v.selection->valid(pane->v.model()),
+                       "a selection held above the pane scrolls the scrollback");
+            pushMouse(SDL_MOUSEBUTTONUP, smokeMousePane.x + smokeMousePane.w / 2,
+                      smokeMousePane.y - 2 * backend.cellHeight());
+            later(200);
+            break;
+        }
+        case 22: {
             SDL_Event quit{};
             quit.type = SDL_QUIT; // The window's close button.
             SDL_PushEvent(&quit);
             later(300);
             break;
         }
-        case 21:
+        case 23:
             expectThat(wv.hasLayer() && wv.pendingClose() &&
                            wv.pendingClose()->scope == CloseScope::Window,
                        "closing the window asks too");
             pushKey(SDLK_LEFT, 0);
             later(200);
             break;
-        case 22:
+        case 24:
             scriptDone = true;
             pushKey(SDLK_RETURN, 0); // Close: the window quits
             later(300);
@@ -3913,6 +3938,7 @@ int runPtyFrontend(const char *font,
                     else {
                         dragging = pm.cell.has_value();
                         selectingPane = pm.pane;
+                        dragPointer = std::make_pair(x, y);
                         if (pm.cell) {
                             // Shift+click extends the selection, unless the
                             // program asked for the mouse: then Shift is what
@@ -3939,6 +3965,7 @@ int runPtyFrontend(const char *font,
                         np.v.selection && np.v.selection->valid(model)) {
                         np.v.selection->extend(model, pm.clamped);
                     }
+                    dragPointer = std::make_pair(x, y);
                     if (!motion) {
                         dragging = false;
                     }
@@ -4223,6 +4250,34 @@ int runPtyFrontend(const char *font,
                 break;
             case Event::None:
                 break;
+            }
+        }
+        // Drag auto-scroll: a selection held above or below its pane scrolls the scrollback
+        // and follows it, also while the pointer does not move.
+        if (dragging && dragPointer && !wv.hasLayer() &&
+            SDL_GetTicks64() >= nextDragScroll) {
+            nextDragScroll = SDL_GetTicks64() + kDragScrollIntervalMs;
+            NativePane *pane = workspace.pane(selectingPane);
+            MouseInput held;
+            held.x = dragPointer->first;
+            held.y = dragPointer->second;
+            const auto at = [&] {
+                MouseResult r;
+                guarded([&] { r = wv.mouse(held, std::int64_t(SDL_GetTicks64())); });
+                return r.pane && r.pane->pane == selectingPane ? r.pane : std::nullopt;
+            };
+            const auto pm = pane ? at() : std::nullopt;
+            auto *model = pane ? &pane->v.model() : nullptr;
+            const int rows = pm && model ? dragScrollRows(pm->y, double(model->rows()) * backend.cellHeight(),
+                                                          backend.cellHeight())
+                                         : 0;
+            if (rows != 0 && !model->alternateScreen()) {
+                model->scrollByNow(rows);
+                const auto after = at();
+                if (after && pane->v.selection && pane->v.selection->valid(*model)) {
+                    pane->v.selection->extend(*model, after->clamped);
+                }
+                activeUntil = SDL_GetTicks64() + kActiveMs; // Keep the loop awake for the next step.
             }
         }
         const bool daemonReachable =
