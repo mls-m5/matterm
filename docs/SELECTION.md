@@ -29,10 +29,22 @@ unchanged.
   unchanged. Copy is bounded to **1 MiB**; oversized selections are not
   truncated, and both clients report `selection exceeds 1 MiB` in the title.
 
+- Dragging a selection above or below its pane scrolls the scrollback (native
+  app): every 50 ms by one row just outside, up to 8 rows further out, also
+  while the pointer is held still; the selection follows to the edge row. The
+  alternate screen has no scrollback and does not scroll.
+- Right click (native app) opens a small menu at the pointer: Copy (greyed out
+  without a selection) and Paste, the same as Ctrl+Shift+C / Ctrl+Shift+V.
+
 When a program requests application mouse reports, unmodified mouse events
-still go to the program. Hold Shift to initiate local selection instead. Once
-a local drag begins it stays local until release, even if Shift is released.
-Navigation and selection do not send terminal input or change stored text.
+still go to the program. Hold Shift to initiate local selection instead (and
+for the right-click menu). With Shift in such a program a click starts a new
+selection rather than extending the old one, because Shift is what makes the
+click local there. Once a local drag begins it stays local until release, even
+if Shift is released. In copy mode, and while the view is scrolled back into
+history, the mouse is local even without Shift (the program does not see the
+rows shown). Navigation and selection do not send terminal input or change
+stored text. The native rules are in `src/frontend/mouseroute.h`.
 
 Ctrl+left click on a detected HTTP(S) URL opens it instead of changing the
 selection. Hold Ctrl to preview the target in the title and underline it.
