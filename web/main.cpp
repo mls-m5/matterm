@@ -42,6 +42,9 @@
 #ifndef MATTERM_CHAT_URL
 #define MATTERM_CHAT_URL "" // The demo's chat server; set by the build.
 #endif
+#ifndef MATTERM_MEDIT
+#define MATTERM_MEDIT 0 // medit is on the page (MATTERM_MEDIT_DIR); set by the build.
+#endif
 
 using namespace frontend;
 using MouseEvent = InputEncoder::MouseEvent;
@@ -73,6 +76,12 @@ struct WebPane {
     std::string attachId;               // What Hello carried: an id, "local:<id>" or empty.
     bool changed = false;               // Output arrived since the last frame.
     bool hinted = false;                // What Enter does now was written.
+    // An editor (web/editors.js, medit) over this pane: its id there, or 0. A
+    // pane of its own (no link: `editorCover` false) or over the terminal while
+    // its program edits a file (the demo's `edit`).
+    int editor = 0;
+    bool editorCover = false;
+    fakeos::ScriptedProgram *pretend = nullptr; // The demo's, for its editor.
     // Last: it listens to the link above, so it is destroyed first.
     TerminalView terminal;
 
@@ -121,6 +130,8 @@ struct App {
     std::string shownTitle;
     int pointerShape = 0;       // 0 arrow, 1 columns, 2 rows.
     std::string pendingSession; // For the next pane the factory makes.
+    int pendingEditor = 0;      // The next pane the factory makes is this editor's.
+    std::string placedEditors;  // What editors.js was last told (mattermEditors.place).
     // The laptop's shared terminals, offered by the server (POST /local-sessions): 0 not known
     // (or not offered), 1 offered. `localPick`: show the list when the answer arrives.
     int localOffered = 0;
@@ -172,6 +183,9 @@ fakeos::ScriptedProgram *gChat = nullptr; // For matterm_chat_event.
 // session sends Close and lives on, unseen, until the server confirms.
 WebPane::~WebPane() {
     terminal.detach();
+    if (editor != 0) {
+        EM_ASM({ window.mattermEditors.gone($0); }, editor);
+    }
     if (session && gApp &&
         (session->state() == ClientSession::State::AwaitWelcome ||
          session->state() == ClientSession::State::Running)) {
@@ -1567,8 +1581,35 @@ void startDemoPane(WebPane &pane) {
             };
         }
     }
+#if MATTERM_MEDIT
+    // `edit FILE`: medit over this pane (web/editors.js); it reports back
+    // through matterm_editor_event. Only in a build with medit
+    // (MATTERM_MEDIT_DIR).
+    auto *raw = &pane;
+    pretend.editor.open = [raw](const std::string &path, const std::string &text) {
+        if (raw->editor != 0) {
+            EM_ASM({ window.mattermEditors.gone($0); }, raw->editor);
+        }
+        raw->editor = EM_ASM_INT(
+            { return window.mattermEditors.cover(UTF8ToString($0), UTF8ToString($1)); },
+            path.c_str(),
+            text.c_str());
+        raw->editorCover = raw->editor != 0;
+        if (gApp) {
+            gApp->lastSignature.reset();
+        }
+    };
+    pretend.editor.close = [raw] {
+        if (raw->editor != 0) {
+            EM_ASM({ window.mattermEditors.gone($0); }, raw->editor);
+            raw->editor = 0;
+            raw->editorCover = false;
+        }
+    };
+#endif
     auto program = std::make_unique<fakeos::ScriptedProgram>(pretend);
     gChat = program.get();
+    pane.pretend = program.get();
     pane.demo =
         std::make_unique<ScriptedLink>(config, Script(), std::move(program));
     pane.link = pane.demo.get();
@@ -1579,6 +1620,11 @@ std::unique_ptr<WebPane> makePane(App &app) {
     auto pane = std::make_unique<WebPane>(viewConfig(app));
     auto *raw = pane.get();
     pane->terminal.setChanged([raw] { raw->changed = true; });
+    if (app.pendingEditor != 0) {
+        // A pane for an editor (matterm_editor_pane): no terminal behind it.
+        pane->editor = std::exchange(app.pendingEditor, 0);
+        return pane;
+    }
     if (app.url.empty()) {
         startDemoPane(*pane);
     }
@@ -1760,6 +1806,46 @@ PixelBox box(const PixelRect &r) {
     return PixelBox{r.x, r.y, r.w, r.h};
 }
 
+// Tells editors.js where the editors are (the panes that show one), when
+// that changed.
+void placeEditors(App &app, const FramePlan &plan, int drawableWidth) {
+    std::string list;
+    for (const auto &placed : plan.panes) {
+        const auto *pane = app.workspace->pane(placed.id);
+        if (!pane || pane->editor == 0) {
+            continue;
+        }
+        if (!list.empty()) {
+            list += ';';
+        }
+        list += std::to_string(pane->editor) + ' ' + std::to_string(placed.rect.x) + ' ' +
+                std::to_string(placed.rect.y) + ' ' + std::to_string(placed.rect.w) + ' ' +
+                std::to_string(placed.rect.h);
+    }
+    list += '@' + std::to_string(drawableWidth);
+    if (list == app.placedEditors) {
+        return;
+    }
+    app.placedEditors = list;
+    const auto at = list.rfind('@');
+    EM_ASM({ window.mattermEditors.place(UTF8ToString($0), $1); },
+           list.substr(0, at).c_str(),
+           drawableWidth);
+}
+
+// The pane that shows editor `id`, or 0.
+PaneId editorPane(App &app, int id) {
+    PaneId found = 0;
+    if (id != 0) {
+        app.workspace->forEachPane([&](PaneId paneId, WebPane &pane, bool) {
+            if (pane.editor == id) {
+                found = paneId;
+            }
+        });
+    }
+    return found;
+}
+
 void frame(void *data) {
     auto &app = *static_cast<App *>(data);
     SDL_Event event;
@@ -1895,8 +1981,16 @@ void frame(void *data) {
             }
         }
     }
+    if (focusChange.gained != 0 || focusChange.lost != 0) {
+        // The keyboard follows the layout's focus: an editor's field, or the
+        // canvas.
+        const auto *gained = app.workspace->pane(focusChange.gained);
+        EM_ASM({ window.mattermEditors.focus($0); },
+               gained ? gained->editor : 0);
+    }
     saveLayout(app);
     const auto plan = app.layout->plan();
+    placeEditors(app, plan, drawableWidth);
     if (gDebug) {
         static std::string lastPlan;
         std::string text =
@@ -2277,6 +2371,115 @@ extern "C" EMSCRIPTEN_KEEPALIVE void matterm_key(const char *name, int mods) {
     }
 }
 
+// ---- editors (web/editors.js) ----
+
+// A pane for editor `id` (the page's matterm.openEditor): beside the focused
+// pane (where 0), below it (1) or in a new tab (2). The new pane has the
+// focus. Returns its id, or 0 when there is no room.
+extern "C" EMSCRIPTEN_KEEPALIVE int matterm_editor_pane(int id, int where) {
+    if (!gApp || id <= 0 || editorPane(*gApp, id) != 0) {
+        return 0;
+    }
+    auto &app = *gApp;
+    app.pendingEditor = id;
+    const auto outcome = app.workspace->apply(
+        where == 2   ? Command::NewTab
+        : where == 1 ? Command::SplitStacked
+                     : Command::SplitSideBySide);
+    app.pendingEditor = 0;
+    if (outcome == Outcome::Ignored) {
+        return 0;
+    }
+    layoutChanged(app, false);
+    return int(editorPane(app, id));
+}
+
+// The visitor clicked editor `id`: its pane gets the layout's focus.
+extern "C" EMSCRIPTEN_KEEPALIVE void matterm_editor_focus(int id) {
+    if (!gApp) {
+        return;
+    }
+    if (const auto pane = editorPane(*gApp, id); pane != 0) {
+        if (gApp->workspace->focusPane(pane) != Outcome::Ignored) {
+            layoutChanged(*gApp, false);
+        }
+    }
+}
+
+// Editor `id` was saved (kind 3, its text), closed (4, its text) or could not
+// be shown (5, why). An editor over a program's terminal tells the program; a
+// pane of its own goes when its editor does.
+extern "C" EMSCRIPTEN_KEEPALIVE void matterm_editor_event(int id,
+                                                          int kind,
+                                                          const char *text) {
+    if (!gApp || kind < 3 || kind > 5) {
+        return;
+    }
+    auto &app = *gApp;
+    const auto paneId = editorPane(app, id);
+    auto *pane = app.workspace->pane(paneId);
+    if (!pane) {
+        return;
+    }
+    app.activeUntil = SDL_GetTicks64() + 500;
+    const bool ends = kind != 3;
+    if (pane->editorCover) {
+        if (ends) {
+            pane->editor = 0;
+            pane->editorCover = false;
+            app.lastSignature.reset();
+        }
+        if (pane->pretend) {
+            pane->pretend->chatEvent(kind, text ? text : "");
+        }
+        return;
+    }
+    if (ends) {
+        pane->editor = 0; // It is gone already: the pane need not say so.
+        const auto outcome = app.workspace->closePaneAnywhere(paneId);
+        layoutChanged(app, outcome == Outcome::Empty);
+    }
+}
+
+// A key typed in an editor while the layout keys are on (editors.js asks for
+// the prefix, keys with Ctrl or Alt, and every key after the prefix). Returns
+// bit 0: the layout took it (the editor must not get it); bit 1: the prefix
+// waits for its second key.
+extern "C" EMSCRIPTEN_KEEPALIVE int matterm_editor_key(const char *name, int mods) {
+    if (!gApp || !name || !gApp->layoutKeys()) {
+        return 0;
+    }
+    auto &app = *gApp;
+    const bool control = (mods & 1) != 0, alt = (mods & 2) != 0, shift = (mods & 4) != 0;
+    const bool armed = app.layout->prefixWaiting();
+    static const std::pair<const char *, int> named[] = {
+        {"Enter", keys::Enter},       {"Backspace", keys::Backspace}, {"Tab", keys::Tab},
+        {"Escape", keys::Escape},     {"ArrowUp", keys::Up},          {"ArrowDown", keys::Down},
+        {"ArrowLeft", keys::Left},    {"ArrowRight", keys::Right},    {"PageUp", keys::PageUp},
+        {"PageDown", keys::PageDown}};
+    std::optional<KeyChord> chord;
+    const std::size_t length = std::strlen(name);
+    if (length == 1 && (unsigned char)name[0] >= 0x20 && (unsigned char)name[0] < 0x7f) {
+        if (armed && !control) {
+            handleText(app, name, alt); // The prefix's second key, as typed text.
+            app.activeUntil = SDL_GetTicks64() + 500;
+            return 1 | (app.layout->prefixWaiting() ? 2 : 0);
+        }
+        chord = KeyChord{foldKey(name[0]), control, shift, alt};
+    }
+    for (const auto &[keyName, code] : named) {
+        if (std::strcmp(keyName, name) == 0) {
+            chord = KeyChord{code, control, shift, alt};
+        }
+    }
+    if (!chord) {
+        return armed ? 1 : 0;
+    }
+    const bool took = layoutKey(app, *chord);
+    app.activeUntil = SDL_GetTicks64() + 500;
+    return (took ? 1 : 0) | (app.layout->prefixWaiting() ? 2 : 0);
+}
+
 int main() {
     if (SDL_Init(SDL_INIT_VIDEO) < 0 || TTF_Init() < 0) {
         std::fprintf(stderr, "init failed: %s\n", SDL_GetError());
@@ -2394,6 +2597,8 @@ int main() {
         });
     }
     SDL_StartTextInput();
+    // The page's matterm.openEditor may be used from now on.
+    EM_ASM({ window.mattermEditors.ready($0); }, app.layoutKeys() ? 1 : 0);
     app.last = SDL_GetTicks64();
     emscripten_set_main_loop_arg(frame, &app, 0, 1);
     return 0;

@@ -114,6 +114,7 @@ void System::freshWorld() {
     fresh.rng = Rng(config_.seed);
     fresh.bootUnix = config_.unixTime;
     fresh.chat = config_.chat;
+    fresh.editor = config_.editor;
     fresh.now = world_.now;
     seedWorld(fresh);
     world_ = std::move(fresh);
@@ -1063,6 +1064,18 @@ Reaction System::chatLine(std::string_view line) {
 
 Reaction System::chatClosed() {
     return external("closed", {});
+}
+
+Reaction System::editorSaved(std::string_view text) {
+    return external("editor-saved", text);
+}
+
+Reaction System::editorClosed(std::string_view text) {
+    return external("editor-closed", text);
+}
+
+Reaction System::editorFailed(std::string_view reason) {
+    return external("editor-failed", reason);
 }
 
 std::optional<Time> System::nextDeadline() const {

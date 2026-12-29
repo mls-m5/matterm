@@ -41,6 +41,7 @@ std::string contentType(const std::string &name) {
         {".wasm", "application/wasm"},
         {".data", "application/octet-stream"},
         {".ttf", "font/ttf"},
+        {".woff2", "font/woff2"},
         {".png", "image/png"},
         {".svg", "image/svg+xml"},
         {".ico", "image/x-icon"},
@@ -49,21 +50,37 @@ std::string contentType(const std::string &name) {
         types.find(std::filesystem::path(name).extension().string());
     return found == types.end() ? "application/octet-stream" : found->second;
 }
-// Reads the regular files directly inside `directory` (no recursion, no
-// symlinks), so a request can only ever name something listed here.
+// Reads the regular files inside `directory` and up to two folders down (the
+// editor's medit/ and medit/fonts/, docs/EDITOR.md), under their relative
+// names ("medit/medit-embed.js"). No symlinks, nothing whose name or folder
+// starts with a dot. A request can only ever name something listed here.
 std::map<std::string, StaticFile> loadStatic(const std::string &directory) {
     namespace fs = std::filesystem;
     std::map<std::string, StaticFile> files;
     if (directory.empty())
         return files;
     constexpr std::uintmax_t totalLimit = 64u << 20;
+    constexpr int maxDepth = 2;
     std::uintmax_t total = 0;
-    for (const auto &entry : fs::directory_iterator(directory)) {
-        if (entry.is_symlink() || !entry.is_regular_file())
+    for (auto it = fs::recursive_directory_iterator(directory);
+         it != fs::recursive_directory_iterator();
+         ++it) {
+        const auto &entry = *it;
+        const auto leaf = entry.path().filename().string();
+        if (leaf.empty() || leaf[0] == '.' || entry.is_symlink()) {
+            if (entry.is_directory() && !entry.is_symlink())
+                it.disable_recursion_pending();
             continue;
-        const auto name = entry.path().filename().string();
-        if (name.empty() || name[0] == '.')
+        }
+        if (entry.is_directory()) {
+            if (it.depth() >= maxDepth)
+                it.disable_recursion_pending();
             continue;
+        }
+        if (!entry.is_regular_file())
+            continue;
+        const auto name =
+            entry.path().lexically_relative(directory).generic_string();
         total += entry.file_size();
         if (total > totalLimit)
             throw std::runtime_error("Static files exceed 64 MiB");

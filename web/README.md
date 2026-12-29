@@ -24,7 +24,8 @@ cmake --build build-web
 ```
 
 `build-web/site/` is the whole client: `index.html`, `index.js/.wasm/.data`,
-`login.js`, `style.css`. There is no inline script or style, because the
+`login.js`, `editors.js`, `style.css` (and `medit/` when built with
+`-DMATTERM_MEDIT_DIR=...`: editors over panes, docs/EDITOR.md). There is no inline script or style, because the
 server's Content-Security-Policy forbids it.
 
 ## Run

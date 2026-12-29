@@ -78,6 +78,7 @@ std::unique_ptr<Program> makeCrumble(const std::vector<std::string> &args);
 std::unique_ptr<Program> makeMatrix(const std::vector<std::string> &args);
 std::unique_ptr<Program> makeCrash(const std::vector<std::string> &args);
 std::unique_ptr<Program> makeChat(const std::vector<std::string> &args);
+std::unique_ptr<Program> makeEdit(const std::vector<std::string> &args);
 std::unique_ptr<Program> makeClock(const std::vector<std::string> &args);
 std::unique_ptr<Program> makeStarfield(const std::vector<std::string> &args);
 std::unique_ptr<Program> makeAquarium(const std::vector<std::string> &args);

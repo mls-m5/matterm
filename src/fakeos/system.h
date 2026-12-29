@@ -24,6 +24,8 @@ struct Config {
     Capabilities capabilities;
     // The chat server link (off when empty); see ChatLink.
     ChatLink chat;
+    // The editor for `edit` (off when empty); see EditorLink.
+    EditorLink editor;
     // The standalone `mattrix` program: branded as Mattrix OS only.
     bool standalone = false;
     bool intro = true;
@@ -69,6 +71,12 @@ public:
     Reaction chatOpened();
     Reaction chatLine(std::string_view line);
     Reaction chatClosed();
+    // The editor the host shows for `edit`: the visitor saved (the text then),
+    // closed it (its text then), or it could not be shown (why). Ignored unless
+    // `edit` runs.
+    Reaction editorSaved(std::string_view text);
+    Reaction editorClosed(std::string_view text);
+    Reaction editorFailed(std::string_view reason);
     // When tick() next has something to do; empty when only input can wake it.
     std::optional<Time> nextDeadline() const;
 

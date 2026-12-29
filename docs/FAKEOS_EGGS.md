@@ -24,7 +24,7 @@ files and programs in the virtual file system, or changes a program makes to the
 | More toys | `clock` (a big rainbow clock; space switches between 24 and 12 hours), `starfield` (`+`/`-` change the speed) and `aquarium` (space feeds the fish) are in `/usr/games`. |
 | Things with no network | `ping`, `ssh`, `curl`, `wget`, `git`, `python`/`python3`/`node` and `apt` each answer with a short joke about this machine having no network, no repository and no interpreters. |
 | Courtesies | `please`, `thanks` and `make coffee` (418, a teapot) answer with a line. |
-| Editors | `vim`, `vi`, `nano`, `emacs`: "There is no editor here". |
+| Editors | `vim`, `vi`, `nano`, `emacs`: "There is no editor here"; on a page with medit (docs/EDITOR.md) they point to `edit FILE` instead. |
 | Quick ones | `42`, `neo`, the fork bomb `:(){ :|:& };:`. |
 | rm -rf / | Refused like GNU rm, with a hint about `--no-preserve-root`; see "The real crash". |
 

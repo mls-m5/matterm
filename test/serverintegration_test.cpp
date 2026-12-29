@@ -182,6 +182,13 @@ TEST_CASE("Static client files are served by exact name only") {
     std::ofstream(dir / "index.html") << "<title>client</title>";
     std::ofstream(dir / "app.js") << "var x;";
     std::ofstream(dir / ".hidden") << "secret";
+    fs::create_directories(dir / "medit" / "fonts" / "deeper");
+    fs::create_directories(dir / ".git");
+    std::ofstream(dir / "medit" / "medit-embed.js") << "var m;";
+    std::ofstream(dir / "medit" / "fonts" / "a.woff2") << "font";
+    std::ofstream(dir / "medit" / "fonts" / "deeper" / "too.js") << "deep";
+    std::ofstream(dir / ".git" / "config") << "secret";
+    fs::create_directory_symlink(dir / "medit", dir / "linked");
     {
         Fixture fixture({"/bin/sh"}, [&](server::ServerConfig &config) {
             config.staticDir = dir.string();
@@ -195,7 +202,19 @@ TEST_CASE("Static client files are served by exact name only") {
         EXPECT(script.result() == http::status::ok);
         EXPECT_EQ(std::string(script[http::field::content_type]),
                   "text/javascript; charset=utf-8");
+        // Folders below: by their relative names, two levels at most.
+        auto medit = fixture.request(http::verb::get, "/medit/medit-embed.js");
+        EXPECT(medit.result() == http::status::ok);
+        EXPECT_EQ(medit.body(), "var m;");
+        auto font = fixture.request(http::verb::get, "/medit/fonts/a.woff2");
+        EXPECT(font.result() == http::status::ok);
+        EXPECT_EQ(std::string(font[http::field::content_type]), "font/woff2");
         for (const char *target : {"/.hidden",
+                                   "/.git/config",
+                                   "/linked/medit-embed.js",
+                                   "/medit/fonts/deeper/too.js",
+                                   "/medit/../index.html",
+                                   "/medit//medit-embed.js",
                                    "/../index.html",
                                    "/%2e%2e/index.html",
                                    "//app.js",

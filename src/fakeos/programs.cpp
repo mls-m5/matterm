@@ -13,6 +13,7 @@ const std::vector<ProgramInfo> &programs() {
         {"matrix", makeMatrix, "follow the white rabbit"},
         {"crash", makeCrash, "a machine without a disk"},
         {"chat", makeChat, "live chat"},
+        {"edit", makeEdit, "edit a file"},
         {"clock", makeClock, "a big clock"},
         {"starfield", makeStarfield, "stars rush past"},
         {"aquarium", makeAquarium, "fish, bubbles and weed"},

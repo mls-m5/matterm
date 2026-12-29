@@ -2363,6 +2363,38 @@ int cmdLess(World &w, const Args &args, CommandIo &io) {
     return 0;
 }
 
+// `edit FILE`: the host's editor on the file's text (a new file starts empty);
+// the edit program waits for it and writes what is saved.
+int cmdEdit(World &w, const Args &args, CommandIo &io) {
+    if (args.size() != 2) {
+        io.err += "usage: edit FILE\n";
+        return 2;
+    }
+    const auto path = w.path(args[1]);
+    std::string text;
+    if (const auto *node = w.fs.find(path)) {
+        if (node->directory) {
+            io.err += "edit: " + args[1] + ": Is a directory\n";
+            return 1;
+        }
+        if (!w.fs.canRead(*node, w.user)) {
+            io.err += "edit: " + args[1] + ": Permission denied\n";
+            return 1;
+        }
+        text = node->data;
+    }
+    else {
+        const auto *parent = w.fs.find(VirtualFs::parentOf(path));
+        if (!parent || !parent->directory) {
+            io.err += "edit: " + args[1] + ": No such file or directory\n";
+            return 1;
+        }
+    }
+    w.programInput = text;
+    w.launch = World::Launch{"edit", {"edit", path}, {}};
+    return 0;
+}
+
 int cmdTop(World &w, const Args &, CommandIo &) {
     w.launch = World::Launch{"top", {}, {}};
     return 0;
@@ -2582,12 +2614,15 @@ const std::vector<CommandInfo> &commands() {
         {"about", cmdAbout, false, "what this is made of, and by whom"},
         {"sysinfo", cmdNeofetch, false, "show the system with a picture"},
         {"top", cmdTop, false, "watch the processes"},
+        {"edit", cmdEdit, false, "edit a file (when an editor is there)"},
     };
     return table;
 }
 
 bool commandAvailable(const World &w, const CommandInfo &c) {
-    return std::string(c.name) != "chat" || w.chat.available();
+    const std::string name = c.name;
+    return (name != "chat" || w.chat.available()) &&
+           (name != "edit" || w.editor.available());
 }
 
 const CommandInfo *findCommand(const std::string &name) {

@@ -28,6 +28,18 @@ struct ChatLink {
     }
 };
 
+// The editor beside the pretend system: the host shows one on a file's text
+// (the browser: medit over the terminal's pane) and reports through
+// System::editorSaved(), editorClosed() and editorFailed(). `close` ends one
+// the system gave up on (a reset). Empty: no `edit` command.
+struct EditorLink {
+    std::function<void(const std::string &path, const std::string &text)> open;
+    std::function<void()> close;
+    bool available() const {
+        return bool(open) && bool(close);
+    }
+};
+
 // Everything a command, a program or an easter egg may read or change: the
 // virtual file system, the shell's state, the clock and the discoveries made so
 // far. There are no globals; one World belongs to one System.
@@ -65,6 +77,7 @@ struct World {
     // crashes the machine (the rm -rf --no-preserve-root egg).
     std::string crashQuestion;
     ChatLink chat;
+    EditorLink editor;
     bool chatQuestion = false; // `chat` asked "Connect? [y/N]" and waits.
     bool slowAsked =
         false; // `slow on` was typed: reveal even if the host set no pace.

@@ -26,6 +26,15 @@ if(NOT MATTERM_FONT OR NOT EXISTS "${MATTERM_FONT}")
     message(FATAL_ERROR "Set -DMATTERM_FONT=<path to JetBrainsMono-Regular.ttf>")
 endif()
 
+# medit for the editors (editors.js, docs/EDITOR.md): the folder with
+# medit-embed.js, medit-embed-core.js/.wasm and fonts/ (medit's build puts it in
+# <build>/embed). Copied to site/medit/. Empty: no editor; the demo's `edit`
+# then says it cannot load one.
+set(MATTERM_MEDIT_DIR "" CACHE PATH "medit's embed folder (medit-embed.js and its files), or empty")
+if(MATTERM_MEDIT_DIR AND NOT EXISTS "${MATTERM_MEDIT_DIR}/medit-embed.js")
+    message(FATAL_ERROR "MATTERM_MEDIT_DIR has no medit-embed.js: ${MATTERM_MEDIT_DIR}")
+endif()
+
 set(root "${CMAKE_CURRENT_SOURCE_DIR}/..")
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -82,6 +91,9 @@ target_link_options(matterm-web-core PUBLIC ${sdl_flags})
 add_executable(matterm-web main.cpp websocketchannel.cpp)
 target_link_libraries(matterm-web PRIVATE matterm-web-core)
 target_compile_definitions(matterm-web PRIVATE "MATTERM_CHAT_URL=\"${MATTERM_CHAT_URL}\"")
+if(MATTERM_MEDIT_DIR)
+    target_compile_definitions(matterm-web PRIVATE MATTERM_MEDIT=1) # The demo's `edit`.
+endif()
 # <build>/site/ (index.html, index.js/.wasm/.data, login.js, style.css) is what
 # matterm-server --static-dir serves.
 set_target_properties(matterm-web PROPERTIES
@@ -94,6 +106,7 @@ add_custom_command(TARGET matterm-web POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         ${CMAKE_CURRENT_SOURCE_DIR}/login.js ${CMAKE_CURRENT_SOURCE_DIR}/style.css
         ${CMAKE_CURRENT_SOURCE_DIR}/embed.js ${CMAKE_CURRENT_SOURCE_DIR}/sessionids.js
+        ${CMAKE_CURRENT_SOURCE_DIR}/editors.js
         $<TARGET_FILE_DIR:matterm-web>
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         ${CMAKE_CURRENT_SOURCE_DIR}/shell.html
@@ -101,7 +114,7 @@ add_custom_command(TARGET matterm-web POST_BUILD
 target_link_options(matterm-web PRIVATE
     -sALLOW_MEMORY_GROWTH=1
     -sEXIT_RUNTIME=0
-    -sEXPORTED_FUNCTIONS=_main,_matterm_paste,_matterm_text,_matterm_key,_matterm_prefix,_matterm_chat_event
+    -sEXPORTED_FUNCTIONS=_main,_matterm_paste,_matterm_text,_matterm_key,_matterm_prefix,_matterm_chat_event,_matterm_editor_pane,_matterm_editor_focus,_matterm_editor_event,_matterm_editor_key
     -sEXPORTED_RUNTIME_METHODS=ccall
     -lwebsocket.js
     "--preload-file=${MATTERM_FONT}@/assets/font.ttf")
@@ -113,6 +126,7 @@ add_custom_target(matterm-web-site ALL
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         ${CMAKE_CURRENT_SOURCE_DIR}/login.js ${CMAKE_CURRENT_SOURCE_DIR}/style.css
         ${CMAKE_CURRENT_SOURCE_DIR}/embed.js ${CMAKE_CURRENT_SOURCE_DIR}/sessionids.js
+        ${CMAKE_CURRENT_SOURCE_DIR}/editors.js
         $<TARGET_FILE_DIR:matterm-web>
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         ${CMAKE_CURRENT_SOURCE_DIR}/shell.html
@@ -139,3 +153,15 @@ add_custom_target(matterm-web-demo-page ALL
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_BINARY_DIR}/demo.html
         $<TARGET_FILE_DIR:matterm-web>/demo.html)
 add_dependencies(matterm-web-demo-page matterm-web)
+
+if(MATTERM_MEDIT_DIR)
+    add_custom_target(matterm-web-medit ALL
+        COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:matterm-web>/medit/fonts
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${MATTERM_MEDIT_DIR}/medit-embed.js ${MATTERM_MEDIT_DIR}/medit-embed-core.js
+            ${MATTERM_MEDIT_DIR}/medit-embed-core.wasm
+            $<TARGET_FILE_DIR:matterm-web>/medit
+        COMMAND ${CMAKE_COMMAND} -E copy_directory ${MATTERM_MEDIT_DIR}/fonts
+            $<TARGET_FILE_DIR:matterm-web>/medit/fonts)
+    add_dependencies(matterm-web-medit matterm-web)
+endif()

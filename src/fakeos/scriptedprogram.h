@@ -35,7 +35,10 @@ public:
             chatEvents_.pop_front();
             Reaction r = event.kind == 0   ? system_.chatOpened()
                          : event.kind == 1 ? system_.chatLine(event.data)
-                                           : system_.chatClosed();
+                         : event.kind == 2 ? system_.chatClosed()
+                         : event.kind == 3 ? system_.editorSaved(event.data)
+                         : event.kind == 4 ? system_.editorClosed(event.data)
+                                           : system_.editorFailed(event.data);
             total.output += r.output;
             if (r.exitCode) {
                 total.exitCode = r.exitCode;
@@ -55,7 +58,9 @@ public:
         return system_.nextDeadline();
     }
     // The chat connection reports from outside the link (a JavaScript
-    // WebSocket): kind 0 opened, 1 a text frame, 2 closed.
+    // WebSocket): kind 0 opened, 1 a text frame, 2 closed. The editor (`edit`,
+    // EditorLink) the same way: 3 saved, 4 closed (with its text), 5 could not
+    // be shown (why).
     void chatEvent(int kind, std::string data) {
         chatEvents_.push_back({kind, std::move(data)});
     }
