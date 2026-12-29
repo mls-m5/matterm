@@ -19,6 +19,7 @@
 #include "drawbatching.h"
 #include "framesignature.h"
 #include "inputencoder.h"
+#include "mouseroute.h"
 #include "perfclient.h"
 #include "procinfo.h"
 #include "ptylink.h"
@@ -825,9 +826,8 @@ int runPtyFrontend(const char *font,
     PaneId selectingPane = 0;
     bool dragging = false;
     using MouseEvent = InputEncoder::MouseEvent;
-    bool mouseCaptured = false;
+    MouseCapture capture; // The buttons whose press the program got (mouseroute.h).
     PaneId capturedPane = 0;
-    MouseEvent::Button heldButton = MouseEvent::Button::None;
     std::optional<std::pair<int, int>> lastMouseCell;
     bool skipText = false;
     Uint64 lastFrame = SDL_GetTicks64();
@@ -846,9 +846,13 @@ int runPtyFrontend(const char *font,
             send(*pane, bytes);
         }
     };
-    const auto mouseTracking = [](NativePane &pane) {
-        return pane.v.modes().mouseTracking != TerminalModes::MouseTracking::Off;
+    // The program of the pane takes the mouse unless Shift is held (copy mode and a view
+    // scrolled back keep it local, see mouseroute.h).
+    const auto programMouse = [](NativePane &pane, bool shift) {
+        return programTakesMouse(pane.v.modes(), shift, pane.v.copyMode.has_value(),
+                                 !pane.v.model().viewport().atTail());
     };
+    const auto mouseTracking = [&](NativePane &pane) { return programMouse(pane, false); };
     const auto sendMouse = [&](NativePane &pane,
                                const PaneMouse &pm,
                                MouseEvent::Type type,
@@ -857,7 +861,7 @@ int runPtyFrontend(const char *font,
                                bool dedupe) {
         const auto cell =
             clamp ? std::optional(pm.clamped) : pm.cell;
-        if (!cell || pane.v.ended()) {
+        if (!cell || pane.v.ended() || pane.v.copyMode) {
             return;
         }
         const auto &model = pane.v.model();
@@ -1669,6 +1673,18 @@ int runPtyFrontend(const char *font,
         const auto colon = action.find(':');
         std::string id = action.substr(0, colon);
         const std::string argument = colon == std::string::npos ? std::string() : action.substr(colon + 1);
+        if (id == menuaction::copy || id == menuaction::paste) {
+            // The right-click menu: its press focused the pane it was opened in.
+            if (auto *pane = workspace.focusedPane()) {
+                if (id == menuaction::copy) {
+                    copyFrom(*pane);
+                }
+                else {
+                    pasteInto(*pane);
+                }
+            }
+            return;
+        }
         if (id == "close.detach") {
             const auto pending = wv.pendingClose();
             wv.answerClose(CloseAnswer::Cancel);
@@ -2533,6 +2549,7 @@ int runPtyFrontend(const char *font,
     float hiddenShare = 1;
     int widthBefore = 0;
     PixelRect gutterAtStart;
+    PixelRect smokeMousePane; // The pane of the right-click menu and drag auto-scroll steps.
     const auto paletteEntryNamed = [](const std::vector<CommandEntry> &entries, const char *name) {
         for (const auto &entry : entries) {
             if (entry.name == name) {
@@ -2554,7 +2571,7 @@ int runPtyFrontend(const char *font,
         e.key.keysym.mod = mods;
         SDL_PushEvent(&e);
     };
-    const auto pushMouse = [&](Uint32 type, int viewX, int y) {
+    const auto pushMouse = [&](Uint32 type, int viewX, int y, Uint8 button = SDL_BUTTON_LEFT) {
         // The script works in view pixels; events are in window pixels (the border is outside the view).
         const int x = viewX + insetNow().left;
         SDL_Event e{};
@@ -2566,7 +2583,7 @@ int runPtyFrontend(const char *font,
         else {
             e.button.x = x;
             e.button.y = y;
-            e.button.button = SDL_BUTTON_LEFT;
+            e.button.button = button;
             e.button.clicks = 1;
         }
         SDL_PushEvent(&e);
@@ -3455,20 +3472,40 @@ int runPtyFrontend(const char *font,
             break;
         case 18: {
             expectThat(!wv.hasLayer() && workspace.tabCount() == 1, "Close closes the tab");
+            for (const auto &pp : wv.plan().panes) {
+                if (pp.id == workspace.focusedPaneId()) {
+                    smokeMousePane = pp.rect;
+                }
+            }
+            expectThat(smokeMousePane.w > 0, "the focused pane is shown");
+            pushMouse(SDL_MOUSEBUTTONDOWN, smokeMousePane.x + smokeMousePane.w / 2,
+                      smokeMousePane.y + smokeMousePane.h / 2, SDL_BUTTON_RIGHT);
+            later(200);
+            break;
+        }
+        case 19:
+            expectThat(wv.hasLayer(), "a right click opens the pane menu");
+            pushMouse(SDL_MOUSEBUTTONUP, smokeMousePane.x + smokeMousePane.w / 2,
+                      smokeMousePane.y + smokeMousePane.h / 2, SDL_BUTTON_RIGHT);
+            pushKey(SDLK_ESCAPE, 0);
+            later(200);
+            break;
+        case 20: {
+            expectThat(!wv.hasLayer(), "Escape closes the pane menu");
             SDL_Event quit{};
             quit.type = SDL_QUIT; // The window's close button.
             SDL_PushEvent(&quit);
             later(300);
             break;
         }
-        case 19:
+        case 21:
             expectThat(wv.hasLayer() && wv.pendingClose() &&
                            wv.pendingClose()->scope == CloseScope::Window,
                        "closing the window asks too");
             pushKey(SDLK_LEFT, 0);
             later(200);
             break;
-        case 20:
+        case 22:
             scriptDone = true;
             pushKey(SDLK_RETURN, 0); // Close: the window quits
             later(300);
@@ -3823,30 +3860,39 @@ int runPtyFrontend(const char *font,
                 const auto button = motion || !mouseButton(event.button.button)
                                         ? std::nullopt
                                         : mouseButton(event.button.button);
-                if (down && mouseTracking(np) && !mod.shift && button) {
-                    mouseCaptured = true;
-                    capturedPane = pm.pane;
-                    heldButton = *button;
+                // A press the program takes (over its text: a report needs a
+                // cell) is reported, and so are its release and the motion
+                // while it is held, also outside the pane (clamped).
+                const bool program = programMouse(np, mod.shift);
+                if (down && program && button && pm.cell) {
+                    if (capturedPane != pm.pane) {
+                        capture.reset();
+                        capturedPane = pm.pane;
+                    }
+                    capture.press(*button);
                     lastMouseCell.reset();
-                    sendMouse(np, pm, MouseEvent::Type::Press, heldButton,
+                    sendMouse(np, pm, MouseEvent::Type::Press, *button,
                               false, false);
                 }
-                else if (event.type == SDL_MOUSEBUTTONUP && mouseCaptured &&
-                         pm.pane == capturedPane && button) {
+                else if (event.type == SDL_MOUSEBUTTONUP && button &&
+                         pm.pane == capturedPane && capture.release(*button)) {
                     sendMouse(np, pm, MouseEvent::Type::Release, *button, true,
                               false);
-                    if (*button == heldButton) {
-                        mouseCaptured = false;
-                        heldButton = MouseEvent::Button::None;
-                    }
                 }
-                else if (motion && !dragging && mouseTracking(np) &&
-                         (mouseCaptured ||
-                          (np.v.modes().mouseTracking ==
-                               TerminalModes::MouseTracking::Any &&
-                           !mod.shift))) {
-                    sendMouse(np, pm, MouseEvent::Type::Motion, heldButton,
-                              mouseCaptured, true);
+                else if (motion && !dragging &&
+                         ((capture.captured() && pm.pane == capturedPane) ||
+                          (program && np.v.modes().mouseTracking ==
+                                          TerminalModes::MouseTracking::Any))) {
+                    sendMouse(np, pm, MouseEvent::Type::Motion, capture.held(),
+                              capture.captured(), true);
+                }
+                else if (down && in.button == MouseInput::Button::Right &&
+                         !capture.captured() && !dragging) {
+                    // matterm's own menu where the program does not take the
+                    // mouse, or with Shift.
+                    const bool canCopy =
+                        np.v.selection && np.v.selection->valid(model);
+                    wv.pushLayer(paneMenu(canCopy, x, y));
                 }
                 else if (down && in.button == MouseInput::Button::Left) {
                     clipboardError.clear();
@@ -3854,7 +3900,7 @@ int runPtyFrontend(const char *font,
                         pm.cell && localLinkGesture(mod.control,
                                                     mod.shift,
                                                     mouseTracking(np),
-                                                    mouseCaptured)
+                                                    capture.captured())
                             ? urlAt(model, *pm.cell)
                             : std::nullopt;
                     if (link) {
@@ -3868,10 +3914,17 @@ int runPtyFrontend(const char *font,
                         dragging = pm.cell.has_value();
                         selectingPane = pm.pane;
                         if (pm.cell) {
+                            // Shift+click extends the selection, unless the
+                            // program asked for the mouse: then Shift is what
+                            // makes the click local, and it starts a new one.
+                            const bool extend =
+                                mod.shift &&
+                                np.v.modes().mouseTracking ==
+                                    TerminalModes::MouseTracking::Off;
                             selectAt(np.v.selection,
                                      model,
                                      *pm.cell,
-                                     mod.shift,
+                                     extend,
                                      event.button.clicks);
                         }
                         else {
@@ -3901,8 +3954,7 @@ int runPtyFrontend(const char *font,
                     event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED;
                 if (!gained) {
                     dragging = false;
-                    mouseCaptured = false;
-                    heldButton = MouseEvent::Button::None;
+                    capture.reset();
                     // A tab held in the strip: its release will not come.
                     wv.cancelDrag();
                 }
@@ -3931,7 +3983,7 @@ int runPtyFrontend(const char *font,
                     continue;
                 }
                 NativePane &np = *target;
-                if (mouseTracking(np) && !mod.shift) {
+                if (programMouse(np, mod.shift)) {
                     const auto button =
                         event.wheel.x != 0 && event.wheel.y == 0
                             ? (amount > 0 ? MouseEvent::Button::WheelRight
@@ -4388,7 +4440,7 @@ int runPtyFrontend(const char *font,
                 localLinkGesture(mouseMod.control,
                                  mouseMod.shift,
                                  mouseTracking(*pane),
-                                 mouseCaptured)) {
+                                 capture.captured())) {
                 if (const auto pm = wv.pointerPane(pointerX, pointerY);
                     pm && pm->cell) {
                     if (const auto link = urlAt(model, *pm->cell)) {
