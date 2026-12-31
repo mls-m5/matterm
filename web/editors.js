@@ -114,26 +114,50 @@
 
   function start(record) {
     record.host = makeHost(record);
+    create(record);
+  }
+
+  // medit's editor for the record's path and text, in its place (again after
+  // open()). The page's handlers are given to each one.
+  function create(record) {
+    const made = record.made = (record.made || 0) + 1;
     record.ready = loadMedit()
       .then(function (medit) {
-        if (record.closed) {
+        if (record.closed || made !== record.made) {
           return null;
         }
         const options = Object.assign({}, record.options, {
           path: record.path,
           text: record.text,
         });
+        delete options.keys;
+        delete options.escape;
         return medit.create(record.host, options);
       })
       .then(function (editor) {
         if (!editor) {
           return null;
         }
-        if (record.closed) {
+        if (record.closed || made !== record.made) {
           editor.destroy();
           return null;
         }
         record.editor = editor;
+        if (editor.onEscape) {
+          editor.onEscape(function () { escaped(record); });
+        }
+        if (editor.onOpen) {
+          editor.onOpen(function (where) {
+            // In the page's names: medit keeps the documents under its own
+            // root, /embed/.
+            const place = {
+              path: String(where.path || "").replace(/^\/embed\//, ""),
+              line: where.line,
+              column: where.column,
+            };
+            record.openHandlers.forEach(function (f) { setTimeout(function () { f(place); }, 0); });
+          });
+        }
         record.input = inputOf(record);
         if (record.input) {
           isolate(record);
@@ -213,6 +237,8 @@
       change: [],
       save: [],
       closeHandlers: [],
+      escapeHandlers: [],
+      openHandlers: [],
       reject: null,
     };
     editors.set(record.id, record);
@@ -221,7 +247,6 @@
 
   function handle(record) {
     return {
-      path: record.path,
       text: function (text) {
         if (text === undefined) {
           return record.editor ? record.editor.text() : record.text;
@@ -255,6 +280,33 @@
       },
       close: function () { finish(record, kinds.closed); },
       get closed() { return record.closed; },
+      // Escape with nothing left to cancel in the editor (medit's onEscape).
+      onEscape: function (f) { record.escapeHandlers.push(f); },
+      // Another file the editor would open (go to definition into another
+      // file): f({path, line, column}); the page shows it (open(), say).
+      onOpen: function (f) { record.openHandlers.push(f); },
+      // Another file in the same place: `options.readOnly` (a library file
+      // shown by go to definition), `options.at` {line, column}. Resolves when
+      // it is shown.
+      open: function (path, text, options) {
+        options = options || {};
+        record.path = String(path);
+        record.text = String(text || "");
+        record.options = Object.assign({}, record.options, { readOnly: !!options.readOnly });
+        record.goto = options.at ? [options.at.line | 0 || 1, options.at.column | 0 || 1] : null;
+        if (record.editor) {
+          record.editor.destroy();
+          record.editor = null;
+          record.input = null;
+        }
+        if (record.host) {
+          record.host.setAttribute("aria-label", "Editor: " + record.path);
+        }
+        record.wantFocus = true;
+        create(record);
+        return record.ready.then(function () { return record.closed ? null : this; }.bind(this));
+      },
+      get path() { return record.path; },
     };
   }
 
@@ -416,6 +468,14 @@
       return;
     }
     const mods = (event.ctrlKey ? 1 : 0) | (event.altKey ? 2 : 0) | (event.shiftKey ? 4 : 0);
+    // Keys the page asked for (options.keys, Ctrl+Enter for Run): its, before medit's.
+    const own = pageKey(record, event);
+    if (own) {
+      event.preventDefault();
+      event.stopPropagation();
+      setTimeout(function () { own(); }, 0);
+      return;
+    }
     if (event.ctrlKey && !event.altKey && !event.metaKey &&
         (event.key === "q" || event.key === "Q")) {
       event.preventDefault();
@@ -436,6 +496,62 @@
       event.stopPropagation();
     }
   }, true);
+
+  // A key's name as the page writes it in options.keys: "Ctrl+Enter",
+  // "Shift+Alt+F", "F5" (modifiers in any order, any case).
+  function chordName(text) {
+    const parts = String(text).split("+").map(function (p) { return p.trim().toLowerCase(); })
+      .filter(function (p) { return p !== ""; });
+    const key = parts.pop() || "";
+    const mods = ["ctrl", "alt", "shift", "meta"].filter(function (m) {
+      return parts.indexOf(m) >= 0 || (m === "ctrl" && parts.indexOf("control") >= 0);
+    });
+    return mods.concat([key]).join("+");
+  }
+  function eventChord(event) {
+    const mods = [];
+    if (event.ctrlKey) mods.push("ctrl");
+    if (event.altKey) mods.push("alt");
+    if (event.shiftKey) mods.push("shift");
+    if (event.metaKey) mods.push("meta");
+    // Letters and digits by their place (Alt and Shift change event.key).
+    let key = /^Key[A-Z]$/.test(event.code) ? event.code.slice(3).toLowerCase()
+      : /^Digit[0-9]$/.test(event.code) ? event.code.slice(5)
+      : event.key.toLowerCase();
+    if (key === " ") key = "space";
+    return mods.concat([key]).join("+");
+  }
+  function pageKey(record, event) {
+    const keys = record.options.keys;
+    if (!keys || typeof keys !== "object") {
+      return null;
+    }
+    if (!record.keyMap) {
+      record.keyMap = {};
+      Object.keys(keys).forEach(function (name) {
+        if (typeof keys[name] === "function") {
+          record.keyMap[chordName(name)] = keys[name];
+        }
+      });
+    }
+    return record.keyMap[eventChord(event)] || null;
+  }
+
+  // Escape with nothing to cancel: the page hears it, and with
+  // options.escape "terminal" the keyboard goes back to the terminal.
+  function escaped(record) {
+    record.escapeHandlers.forEach(function (f) { setTimeout(f, 0); });
+    if (record.options.escape !== "terminal") {
+      return;
+    }
+    if (record.pane) {
+      call("matterm_editor_leave", null, ["number"], [record.id]);
+    }
+    const canvas = document.getElementById("canvas");
+    if (canvas) {
+      canvas.focus();
+    }
+  }
 
   // A language server the page runs (in a Web Worker, say) for the editors'
   // files with these extensions: medit's own (medit-embed.js), registered

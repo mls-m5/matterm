@@ -2656,6 +2656,29 @@ extern "C" EMSCRIPTEN_KEEPALIVE void matterm_editor_focus(int id) {
     }
 }
 
+// Escape in editor `id` gives the keyboard back to a terminal (editors.js,
+// options.escape "terminal"): a terminal pane of the same tab gets the focus.
+extern "C" EMSCRIPTEN_KEEPALIVE void matterm_editor_leave(int id) {
+    if (!gApp) {
+        return;
+    }
+    auto &app = *gApp;
+    const auto from = editorPane(app, id);
+    if (from == 0) {
+        return;
+    }
+    const int tab = app.workspace->tabOfPane(from);
+    PaneId target = 0;
+    app.workspace->forEachPane([&](PaneId paneId, WebPane &pane, bool) {
+        if (target == 0 && pane.editor == 0 && app.workspace->tabOfPane(paneId) == tab) {
+            target = paneId;
+        }
+    });
+    if (target != 0 && app.workspace->focusPane(target) != Outcome::Ignored) {
+        layoutChanged(app, false);
+    }
+}
+
 // Editor `id` was saved (kind 3, its text), closed (4, its text) or could not
 // be shown (5, why). An editor over a program's terminal tells the program; a
 // pane of its own goes when its editor does.

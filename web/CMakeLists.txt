@@ -122,7 +122,7 @@ add_custom_command(TARGET matterm-web POST_BUILD
 target_link_options(matterm-web PRIVATE
     -sALLOW_MEMORY_GROWTH=1
     -sEXIT_RUNTIME=0
-    -sEXPORTED_FUNCTIONS=_main,_matterm_paste,_matterm_text,_matterm_key,_matterm_prefix,_matterm_chat_event,_matterm_editor_pane,_matterm_editor_focus,_matterm_editor_event,_matterm_editor_key,_matterm_host_event,_matterm_host_read,_matterm_host_file,_matterm_size,_free
+    -sEXPORTED_FUNCTIONS=_main,_matterm_paste,_matterm_text,_matterm_key,_matterm_prefix,_matterm_chat_event,_matterm_editor_pane,_matterm_editor_focus,_matterm_editor_event,_matterm_editor_key,_matterm_editor_leave,_matterm_host_event,_matterm_host_read,_matterm_host_file,_matterm_size,_free
     -sEXPORTED_RUNTIME_METHODS=ccall,UTF8ToString
     -lwebsocket.js
     "--preload-file=${MATTERM_FONT}@/assets/font.ttf")

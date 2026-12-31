@@ -143,6 +143,72 @@ const check = (name, ok, detail) => {
     JSON.stringify([shown, closed]));
   await shot('-closed');
 
+  // ---- what a playground needs: its keys, Escape, another file, go to definition ----
+  await page.evaluate(async () => {
+    window.ranKey = 0;
+    window.escapes = 0;
+    const editor = await window.matterm.openEditor('play.msp', 'one\ntwo\nthree\n', {
+      keys: { 'Ctrl+Enter': () => { window.ranKey++; } }, escape: 'terminal' });
+    window.playEditor = editor;
+    editor.onEscape(() => { window.escapes++; });
+  });
+  await page.waitForTimeout(800);
+  await page.keyboard.press('Control+Enter');
+  await page.waitForTimeout(300);
+  let state = await page.evaluate(() => [window.ranKey, window.playEditor.text()]);
+  check('a key the page asked for reaches it, not medit', state[0] === 1 && state[1] === 'one\ntwo\nthree\n',
+    JSON.stringify(state));
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+  await page.keyboard.type('echo esc-back\n', { delay: 10 });
+  await page.waitForTimeout(400);
+  state = await page.evaluate(() => [window.escapes, window.playEditor.text()]);
+  screen = await text();
+  check('Escape with nothing to cancel tells the page and gives the keyboard to the terminal',
+    state[0] >= 1 && state[1] === 'one\ntwo\nthree\n' && screen.includes('esc-back'), JSON.stringify([state, screen.slice(-120)]));
+  const reopened = await page.evaluate(async () => {
+    const e = window.playEditor;
+    await e.open('lib.msp', 'a\nb\nc\n', { readOnly: true, at: { line: 2, column: 1 } });
+    return [e.text(), e.path, e.medit && e.medit.cursor()];
+  });
+  check('open() shows another file in the same place, at a line', reopened[0] === 'a\nb\nc\n' && reopened[1] === 'lib.msp' &&
+    reopened[2] && reopened[2].line === 2, JSON.stringify(reopened));
+  await page.evaluate(() => window.playEditor.focus());
+  await page.waitForTimeout(300);
+  await page.keyboard.type('x', { delay: 20 });
+  await page.waitForTimeout(300);
+  state = await page.evaluate(() => window.playEditor.text());
+  check('a file opened read-only cannot be changed', state === 'a\nb\nc\n', JSON.stringify(state));
+  await page.evaluate(() => window.playEditor.close());
+  // Go to definition into another file reaches onOpen (a pretend language server).
+  const definition = await page.evaluate(async () => {
+    let server = null;
+    const reply = (id, result) => server.receive({ jsonrpc: '2.0', id: id, result: result });
+    server = await window.matterm.languageServer({
+      extensions: ['.def'], name: 'pretend', languageId: 'pretend',
+      send: text => {
+        const m = JSON.parse(text);
+        if (m.method === 'initialize') {
+          setTimeout(() => reply(m.id, { capabilities: { definitionProvider: true, textDocumentSync: 1 } }), 0);
+        } else if (m.method === 'textDocument/definition') {
+          setTimeout(() => reply(m.id, { uri: 'file:///embed/other.def',
+            range: { start: { line: 4, character: 2 }, end: { line: 4, character: 5 } } }), 0);
+        } else if (m.id !== undefined && m.method) {
+          setTimeout(() => reply(m.id, null), 0);
+        }
+      },
+    });
+    const editor = await window.matterm.openEditor('main.def', 'use thing\n', { where: 'right' });
+    const seen = new Promise(done => editor.onOpen(done));
+    await new Promise(r => setTimeout(r, 1500));
+    editor.medit.command('goto_definition');
+    const where = await Promise.race([seen, new Promise(r => setTimeout(() => r(null), 4000))]);
+    editor.close();
+    return where;
+  });
+  check('go to definition into another file reaches onOpen', definition && definition.path === 'other.def' &&
+    definition.line === 5, JSON.stringify(definition));
+
   await browser.close();
   console.log(failures ? failures + ' failed' : 'all passed');
   process.exit(failures ? 1 : 0);

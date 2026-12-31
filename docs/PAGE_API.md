@@ -118,9 +118,30 @@ editor.medit;   // medit's own editor object (setDiagnostics, cursor, command, .
 - medit's own options pass through (`ownDocument`, `readOnly`, `keymap`, ...).
 - If the page loaded medit itself (`window.medit`), matterm uses that one.
 
-Not yet: keys the page wants while an editor has the keyboard (Ctrl+Enter for
-Run), Esc giving the keyboard back to the terminal, and go to definition into
-another file reaching the page (`onOpen`).
+For a playground:
+
+```js
+const editor = await matterm.openEditor("main.msp", text, {
+  keys: { "Ctrl+Enter": run, "F5": run }, // the page's, before medit sees them
+  escape: "terminal",   // Esc with nothing to cancel: the keyboard to the terminal
+});
+editor.onEscape(() => {});                 // that Esc, also without `escape`
+editor.onOpen(({path, line, column}) => {  // go to definition into another file
+  editor.open(path, readLibrary(path), { readOnly: true, at: { line, column } });
+});
+await editor.open("other.msp", text, { readOnly: false }); // another file, same place
+editor.path;                               // the file shown now
+```
+
+- `keys`: names like `"Ctrl+Enter"`, `"Shift+Alt+F"`, `"F12"` (modifiers in any
+  order, any case); the function runs from a `setTimeout`, and medit does not get
+  the key. Ctrl+Q (close) and, with a server, the layout prefix stay matterm's.
+- `onOpen` gets the path in the page's names (as given to `openEditor` or `open`,
+  without medit's own `/embed/` root), the line and the column from 1. Without a
+  handler medit refuses to open another file in an editor of its own document.
+- `open` replaces the document in the same place (pane or element) and resolves
+  once it is shown; the handlers (onSave, onChange, onOpen, onEscape, keys) stay.
+  Going back (Alt+Left) is the page's: it knows what it opened.
 
 ## Source locations
 
