@@ -9,11 +9,19 @@
 
 #include <algorithm>
 #include <optional>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace mobile {
+
+// The mark of a terminal that wrote something just now (the palette's list).
+inline std::string activityMark(bool active) {
+    return active ? "● " : "";
+}
+// How recent output must be to count as activity.
+inline constexpr std::uint64_t kActiveOutputMs = 5000;
 
 class SideMenu {
 public:
@@ -26,6 +34,7 @@ public:
     };
     struct Terminal {
         std::string id, label, detail;
+        bool active = false; // It wrote something just now (another terminal than the shown one).
     };
     // What the menu offers: terminals (tabs) or not, and whether there is a connection.
     struct Content {
@@ -200,8 +209,11 @@ private:
         if (content_.tabs && content_.connected) {
             for (const auto &t : content_.terminals) {
                 const bool current = t.id == content_.current;
+                // A symbol for activity, as the desktop's tab icon: not only a colour.
                 add(Action::Switch,
-                    std::string(current ? " ▶ " : "   ") + t.label + (t.detail.empty() ? "" : "  " + t.detail), t.id);
+                    std::string(current ? " ▶ " : t.active ? " ● " : "   ") + t.label +
+                        (t.detail.empty() ? "" : "  " + t.detail),
+                    t.id);
             }
             add(Action::New, " + New terminal");
             add(Action::Close, "");

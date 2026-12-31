@@ -364,6 +364,24 @@ TEST_CASE("A version 1 file (no forwards) is still read") {
 }
 
 
+TEST_CASE("A terminal that wrote something just now is marked with a symbol, not only a colour") {
+    SideMenu menu;
+    SideMenu::Content c;
+    c.tabs = true;
+    c.connected = true;
+    c.terminals = {{"a", "vim", ""}, {"b", "build", "", true}, {"c", "logs", "", false}};
+    c.current = "a";
+    menu.set(c);
+    menu.opened();
+    const auto text = menu.drawing(30, 12);
+    EXPECT(text.find("▶ vim") != std::string::npos);
+    EXPECT(text.find("● build") != std::string::npos);
+    EXPECT(text.find("● logs") == std::string::npos);
+    EXPECT(text.find("logs") != std::string::npos);
+    EXPECT(mobile::activityMark(true) == std::string("● "));
+    EXPECT(mobile::activityMark(false).empty());
+}
+
 TEST_CASE("The side menu lists the terminals, the shown one marked, then the actions") {
     auto menu = tabsMenu();
     const auto text = menu.drawing(30, 12);

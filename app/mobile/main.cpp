@@ -217,6 +217,11 @@ public:
                     openTerminal(id, resumeOffset_); // Only what it wrote meanwhile comes.
                 }
             }
+            // While the menu or the palette is open, the list (and who is active) every 2 s.
+            if ((menuOpen_ || paletteOpen_) && tabs() && ssh_->connected() && now - listedAt_ >= 2000) {
+                listedAt_ = now;
+                refreshList({}, false);
+            }
             if (terminal_) {
                 terminal_->tick();
                 if (!terminal_->id().empty()) {
@@ -789,6 +794,7 @@ private:
         std::uint64_t outputEnd = 0; // What it had written when listed: where its replay ends.
         std::optional<std::uint64_t> usedAgeMs;
         bool attached = false;
+        std::optional<std::uint64_t> outputAgeMs; // Since it last wrote something (daemon 1.3.5+).
     };
 
     // Where each terminal is and when it was last used (up to 16 of them).
@@ -812,6 +818,7 @@ private:
                             if (e.id == row.id) {
                                 e.place = terminalLabel(row);
                                 e.usedAgeMs = row.usedAgeMs;
+                                e.outputAgeMs = row.outputAgeMs;
                             }
                         }
                     }
@@ -917,7 +924,9 @@ private:
                                  : e.attached                         ? "open elsewhere"
                                  : e.usedAgeMs && *e.usedAgeMs > 0 ? shortAgo(*e.usedAgeMs)
                                                                       : "";
-            c.terminals.push_back({e.id, label, detail});
+            // Activity, as the desktop's tab icon: another terminal wrote something just now.
+            const bool active = e.id != currentId_ && e.outputAgeMs && *e.outputAgeMs < mobile::kActiveOutputMs;
+            c.terminals.push_back({e.id, label, detail, active});
             if (e.id == currentId_) {
                 c.currentName = e.name;
             }
@@ -949,7 +958,9 @@ private:
         if (tabs() && connected) {
             for (const auto &t : sideMenu_.content().terminals) {
                 if (t.id != currentId_) {
-                    items.push_back({"Show " + t.label + (t.detail.empty() ? "" : "  " + t.detail), "switch:" + t.id});
+                    items.push_back({"Show " + mobile::activityMark(t.active) + t.label +
+                                         (t.detail.empty() ? "" : "  " + t.detail),
+                                     "switch:" + t.id});
                 }
             }
             items.push_back({"New terminal", "new"});
@@ -1321,6 +1332,7 @@ private:
     std::string streamWhy_;
     std::vector<std::unique_ptr<mobile::ControlCall>> calls_;
     std::vector<Entry> terminals_;
+    Uint64 listedAt_ = 0; // The last list asked for while the menu was open.
     bool smoking_ = false;
     std::string rememberedId_; // The terminal written into the resume file.
     std::string preferredId_; // The terminal to show first (the one shown when the app was ended).

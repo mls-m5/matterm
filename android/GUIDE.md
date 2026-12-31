@@ -37,8 +37,10 @@ After that, connecting takes you straight to the terminal you used last.
 - **Pinch** for bigger or smaller text.
 - **The extra keys** at the bottom: ≡ (the side menu), Esc, Ctrl, Alt, Tab, arrows, PgUp, PgDn, Cmd
   (the palette), a few symbols, Home and End. Ctrl and Alt stay on for the next key.
-- **The side menu** (≡, or swipe from the left edge): the computer's terminals (tap one to show it),
-  a new terminal, paste, rename or end a terminal, and Disconnect.
+- **The side menu** (≡, or swipe from the left edge): the computer's terminals (tap one to show it;
+  ● marks one that wrote something in the last few seconds, ▶ the one shown), a new terminal,
+  paste, rename or end a terminal, and Disconnect. A name given on the desktop (Rename tab or
+  Rename terminal) shows here, and one given here shows on the desktop's tab.
 - **The palette** (Cmd): type a few letters of what you want and press Enter. Everything is there:
   other terminals, new, rename, end, paste, select or copy all text, scroll to the top or bottom,
   text size, files, disconnect.
