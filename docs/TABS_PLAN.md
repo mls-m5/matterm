@@ -264,6 +264,12 @@ Open items noted by the owner:
 - Ways to set it: double-click on the tab (an inline text input in the strip, Enter
   accepts, Esc cancels); prefix `,` in the browser (as in tmux); a "Rename tab" entry
   in the command palette and the mouse menu; a desktop shortcut (F2 on the tab).
+- One name for tab and terminal (owner, 2026-12-29; desktop): a tab with a single
+  terminal the daemon keeps shows that terminal's daemon name when it has one (set with
+  Rename terminal..., `matmux --name`, or on the phone), else the program's title; Rename
+  tab... on such a tab sets the terminal's daemon name (`SetName`), so the phone and other
+  computers show it too. A tab with several terminals keeps a name of its own on this
+  computer only (the daemon knows no tabs). The browser keeps the local tab name.
 - Stored in the layout snapshot (`LayoutSnapshot`), so it survives a reload. It is
   untrusted text on restore: same limits and sanitizing as program titles, length cap.
 - Needs: a `RenameTab` command with a text argument (the palette's text input is the

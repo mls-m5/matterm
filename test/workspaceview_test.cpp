@@ -41,6 +41,22 @@ struct Pane {
     const TerminalView &view() const { return v; }
 };
 
+// A pane with a name of its own (the desktop's daemon terminals): the tab shows
+// it instead of the program's title.
+struct NamedPane : Pane {
+    using Pane::Pane;
+    std::string name;
+    std::string tabTitle() const { return name.empty() ? view().title() : name; }
+};
+
+std::string stripText(const FramePlan &plan) {
+    std::string text;
+    for (const auto &c : plan.strip.cells) {
+        text += c.codePoint >= 32 && c.codePoint < 127 ? char(c.codePoint) : ' ';
+    }
+    return text;
+}
+
 using Space = Workspace<Pane>;
 using View = WorkspaceView<Pane>;
 
@@ -1416,6 +1432,28 @@ TEST_CASE("Tab activity: the mode names, off shows nothing and leaves no timer")
     r.space.pane(r.space.tab(0)->tree.ids().front())->link.push("x");
     r.view.tick(K + 100);
     EXPECT(!r.view.working(0) && !r.view.nextWakeMs().has_value());
+}
+
+TEST_CASE("A tab shows its pane's own name when it has one, else the program's title") {
+    int made = 0;
+    Workspace<NamedPane> space{[&made]() { return std::make_unique<NamedPane>("prog" + std::to_string(++made)); }};
+    WorkspaceView<NamedPane> view{space};
+    view.setWindow({1200, 800, 8, 16});
+    view.key({'t', true, true, false}, 0);
+    view.key({'t', true, true, false}, 0); // two tabs: the strip is shown
+    view.sync(0);
+    EXPECT(stripText(view.plan()).find("prog1") != std::string::npos);
+    space.forEachPane([&space](PaneId id, NamedPane &pane, bool) {
+        if (space.tabOfPane(id) == 0) pane.name = "build box";
+    });
+    view.sync(1);
+    const auto text = stripText(view.plan());
+    EXPECT(text.find("build box") != std::string::npos);
+    EXPECT(text.find("prog1") == std::string::npos);
+    // The owner's tab name still wins.
+    space.setUserTitle(0, "mine");
+    view.sync(2);
+    EXPECT(stripText(view.plan()).find("mine") != std::string::npos);
 }
 
 TEST_SUIT_END

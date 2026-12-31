@@ -36,6 +36,8 @@
 #include <memory>
 #include <functional>
 #include <optional>
+#include <type_traits>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -1087,7 +1089,15 @@ private:
         return best;
     }
 
-    static std::string titleOf(const Pane &pane) { return pane.view().title(); }
+    // A tab's title: the pane's own name when it has one (`tabTitle()`, the
+    // desktop's daemon terminals), else the program's title.
+    template <typename P, typename = void> struct HasTabTitle : std::false_type {};
+    template <typename P>
+    struct HasTabTitle<P, std::void_t<decltype(std::declval<const P &>().tabTitle())>> : std::true_type {};
+    static std::string titleOf(const Pane &pane) {
+        if constexpr (HasTabTitle<Pane>::value) return pane.tabTitle();
+        else return pane.view().title();
+    }
 
     int stripHeight() const {
         const bool show = config_.showStripWithOneTab || workspace_.tabCount() > 1;

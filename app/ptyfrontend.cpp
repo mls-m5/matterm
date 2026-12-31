@@ -398,6 +398,11 @@ struct NativePane {
     const TerminalView &view() const {
         return v;
     }
+    // What its tab shows: the daemon's name for the terminal when it has one
+    // (set here or on the phone), else the program's title.
+    std::string tabTitle() const {
+        return name.empty() ? v.title() : name;
+    }
     bool inDaemon() const {
         return !link;
     }
@@ -1159,6 +1164,31 @@ int runPtyFrontend(const char *font,
         });
         notify(on ? "shared" : "sharing stopped");
     };
+    // The daemon's name for a terminal (Rename terminal, and Rename tab of a tab with one):
+    // the phone and other computers see it. Says what happened; true when it was named.
+    const auto nameTerminal = [&](NativePane &pane, const std::string &name) {
+        if (!pane.daemon || pane.daemon->sessionId().empty()) {
+            return false; // Nothing to name.
+        }
+        if (!mtd::validTerminalName(name)) {
+            alert("names are at most 64 bytes, without control characters");
+            return false;
+        }
+        std::string error;
+        const auto reply = askDaemon(daemonPath, mtd::SetName{pane.daemon->sessionId(), name}, error);
+        if (const auto *list = reply ? std::get_if<mtd::SessionList>(&*reply) : nullptr) {
+            for (const auto &entry : list->sessions) {
+                if (entry.id == pane.daemon->sessionId()) {
+                    pane.name = entry.name;
+                }
+            }
+            notify(name.empty() ? "terminal name removed" : "terminal named '" + name + "'");
+            return true;
+        }
+        const auto *refused = reply ? std::get_if<mtd::ControlError>(&*reply) : nullptr;
+        alert("daemon: " + (refused ? refused->reason : error.empty() ? std::string("could not name it (an older daemon?)") : error));
+        return false;
+    };
     const auto activeTabPanes = [&] {
         std::vector<PaneId> ids;
         workspace.forEachPane([&](PaneId id, NativePane &, bool visible) {
@@ -1167,6 +1197,13 @@ int runPtyFrontend(const char *font,
             }
         });
         return ids;
+    };
+    // The shown tab's terminal when it has only one and the daemon keeps it (its name is
+    // the tab's name), else null.
+    const auto singleDaemonPane = [&]() -> NativePane * {
+        const auto ids = activeTabPanes();
+        NativePane *pane = ids.size() == 1 ? workspace.pane(ids.front()) : nullptr;
+        return pane && pane->daemon && !pane->daemon->sessionId().empty() ? pane : nullptr;
     };
     const auto canDetachClose = [&](const CloseRequest &request) {
         std::vector<PaneId> ids;
@@ -2103,28 +2140,8 @@ int runPtyFrontend(const char *font,
             }
         }
         else if (id == daemonaction::renamePane) {
-            NativePane *focusedPane = workspace.focusedPane();
-            if (!focusedPane || !focusedPane->daemon || focusedPane->daemon->sessionId().empty()) {
-                // Nothing to name.
-            }
-            else if (!mtd::validTerminalName(argument)) {
-                notify("names are at most 64 bytes, without control characters");
-            }
-            else {
-                std::string error;
-                const auto reply = askDaemon(daemonPath, mtd::SetName{focusedPane->daemon->sessionId(), argument}, error);
-                if (const auto *list = reply ? std::get_if<mtd::SessionList>(&*reply) : nullptr) {
-                    for (const auto &entry : list->sessions) {
-                        if (entry.id == focusedPane->daemon->sessionId()) {
-                            focusedPane->name = entry.name;
-                        }
-                    }
-                    notify(argument.empty() ? "terminal name removed" : "terminal named '" + argument + "'");
-                }
-                else {
-                    const auto *refused = reply ? std::get_if<mtd::ControlError>(&*reply) : nullptr;
-                    notify("daemon: " + (refused ? refused->reason : error.empty() ? std::string("could not name it (an older daemon?)") : error));
-                }
+            if (NativePane *focusedPane = workspace.focusedPane()) {
+                nameTerminal(*focusedPane, argument);
             }
         }
         else if (id == daemonaction::attachHere) {
@@ -2514,9 +2531,19 @@ int runPtyFrontend(const char *font,
             running = false;
         }
         else if (id == "tab.rename" && colon == std::string::npos) {
-            wv.pushLayer(std::make_unique<ui::TextPrompt>("Rename tab", workspace.userTitle(workspace.activeIndex()), "tab.rename:", true));
+            const NativePane *only = singleDaemonPane();
+            wv.pushLayer(std::make_unique<ui::TextPrompt>(
+                "Rename tab", only ? only->name : workspace.userTitle(workspace.activeIndex()), "tab.rename:", true));
         }
         else if (id == "tab.rename") {
+            // A tab of one daemon terminal: the name is the terminal's, in the daemon, so the
+            // phone and other computers show it too. Several terminals: a name for this tab here.
+            if (NativePane *only = singleDaemonPane()) {
+                if (nameTerminal(*only, SessionSnapshot::cleanTitle(argument))) {
+                    workspace.setUserTitle(workspace.activeIndex(), "");
+                }
+                return;
+            }
             workspace.setUserTitle(workspace.activeIndex(), SessionSnapshot::cleanTitle(argument));
             if (sessionPolicy.shouldSave(SessionPolicy::Event::TabNamed)) {
                 autoSave(false);
@@ -2943,6 +2970,23 @@ int runPtyFrontend(const char *font,
             expectThat(workspace.tabCount() == 2 && workspace.paneCount() == 3,
                        "scoped detach starts with an unrelated tab and two "
                        "target splits");
+            {
+                // The tab of one daemon terminal: renaming the tab names the terminal in the
+                // daemon (the phone sees it), and the tab shows that name.
+                const std::size_t shown = workspace.activeIndex();
+                const std::size_t other = shown == 0 ? 1 : 0;
+                workspace.select(other);
+                handleAction("tab.rename:smoke name");
+                NativePane *only = singleDaemonPane();
+                expectThat(only && only->name == "smoke name" && workspace.userTitle(other).empty(),
+                           "renaming a tab of one daemon terminal names the terminal");
+                const auto infos = workspace.tabInfos([](const NativePane &p) { return p.tabTitle(); });
+                expectThat(infos.size() == 2 && infos[other].title == "smoke name",
+                           "the tab shows the terminal's name");
+                handleAction("tab.rename:");
+                expectThat(only && only->name.empty(), "an empty name removes it again");
+                workspace.select(shown);
+            }
             smokeDetachedPane = workspace.focusedPaneId();
             std::string ids;
             for (const auto paneId : workspace.activeTab()->tree.ids()) {
