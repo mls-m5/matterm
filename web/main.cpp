@@ -17,6 +17,7 @@
 #include "sdlbackend.h"
 #include "sdlinput.h"
 #include "terminalview.h"
+#include "notice.h"
 #include "touchgesture.h"
 #include "ui/commandpalette.h"
 #include "ui/dialogs.h"
@@ -32,6 +33,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <initializer_list>
 #include <memory>
 #include <optional>
@@ -2164,9 +2166,9 @@ void frame(void *data) {
         RenderFrame frame;
         PanePlan plan;
         bool unblinkedCursorVisible = false;
+        frontend::NoticeOverlay notice; // matterm's note over the terminal (frame points into it)
     };
-    std::vector<Drawn> drawn;
-    drawn.reserve(plan.panes.size());
+    std::deque<Drawn> drawn; // Stable addresses: frames point into their notes.
     std::optional<UrlMatch> link;
     for (const auto &placed : plan.panes) {
         auto *pane = app.workspace->pane(placed.id);
@@ -2221,6 +2223,10 @@ void frame(void *data) {
              (now / 500) % 2 == 0);
         d.frame = rendered;
         drawn.push_back(std::move(d));
+        // matterm's own note: over the terminal, never into it.
+        if (const auto note = pane->view().notices().visible()) {
+            drawn.back().notice.apply(drawn.back().frame, *note);
+        }
     }
     showTitle(app,
               link ? link->text

@@ -3,6 +3,7 @@
 #include "cursorglide.h"
 #include "inputencoder.h"
 #include "keybar.h"
+#include "notice.h"
 #include "palette.h"
 #include "sdlbackend.h"
 #include "sdlinput.h"
@@ -240,10 +241,15 @@ int runTerminalWindow(const TerminalWindowConfig &config, TerminalWindowHost &ho
     std::function<void()> drawTouchExtras;
     double overlayOpen = 0;
     Uint64 overlayAt = SDL_GetTicks64();
-    const auto draw = [&](const RenderFrame &frame) {
+    frontend::NoticeOverlay noticeOverlay;
+    const auto draw = [&](const RenderFrame &shownFrame) {
         const auto area = areas();
         backend.setViewport(
             area.terminal.x, area.terminal.y, area.terminal.w, area.terminal.h);
+        RenderFrame frame = shownFrame;
+        if (const auto note = host.notice()) {
+            noticeOverlay.apply(frame, *note); // Over the terminal, not into it.
+        }
         backend.render(frame);
         if (const auto down = downButton(); !down.empty()) {
             // Discreet: a grey a little lighter than the terminal, a light arrow, a thin edge.

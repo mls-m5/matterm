@@ -3,6 +3,7 @@
 #include "clientsession.h"
 #include "copymode.h"
 #include "cursorglide.h"
+#include "notice.h"
 #include "palette.h"
 #include "terminallink.h"
 #include "terminalmodel.h"
@@ -81,6 +82,7 @@ public:
         errorCode_ = std::move(errorCode);
         state_ = State::Live;
         exitCode_ = exitSignal_ = 0;
+        notices_.clearLasting(); // Live again: "disconnected" no longer holds.
         TerminalLink::Events events;
         events.output = [this](std::string_view bytes) {
             outputBytes_ += bytes.size();
@@ -166,8 +168,25 @@ public:
         onClosed(reason);
     }
     // A line for the user in the terminal, such as what a key will do now.
+    // matterm's own message about this terminal. Shown over it (notices()),
+    // never written into it while its program may still draw: a live program's
+    // screen and cursor stay as it left them, also across a reconnect. Only
+    // when the program has ended is the line written into the terminal.
     void note(std::string_view text) {
         notice(std::string(text));
+    }
+    // A line written into the terminal itself: only for one that has just
+    // started (a restored session's "was running: make"), whose shell draws
+    // its prompt after it, and which should keep the line in its history.
+    void writeLine(std::string_view text) {
+        parser_->feed("\r\n[" + std::string(text) + "]\r\n");
+        changed();
+    }
+    const Notices &notices() const {
+        return notices_;
+    }
+    Notices &notices() {
+        return notices_;
     }
 
     // Forgets everything that was parsed: screen, history, modes, palette,
@@ -284,7 +303,16 @@ private:
         parser_ = std::make_unique<VtParser>(*model_, std::move(events));
     }
     void notice(const std::string &text) {
-        parser_->feed("\r\n[" + text + "]\r\n");
+        if (state_ == State::Exited) {
+            // The program is gone: nothing draws here any more, and the line
+            // stays in the terminal's history.
+            parser_->feed("\r\n[" + text + "]\r\n");
+        }
+        else {
+            // It may go on (a reconnect resumes where its output stopped):
+            // over the terminal, lasting while the view is not live.
+            notices_.post(text, Notices::nowSeconds(), ended());
+        }
         changed();
     }
     void onExited(int code, int signal) {
@@ -333,6 +361,7 @@ private:
     std::uint64_t outputBytes_ = 0;
     std::uint64_t inputBytes_ = 0;
     State state_ = State::Live;
+    Notices notices_;
     int exitCode_ = 0;
     int exitSignal_ = 0;
     std::string title_;

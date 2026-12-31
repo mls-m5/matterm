@@ -20,6 +20,7 @@
 #include "framesignature.h"
 #include "inputencoder.h"
 #include "mouseroute.h"
+#include "notice.h"
 #include "perfclient.h"
 #include "procinfo.h"
 #include "ptylink.h"
@@ -1042,10 +1043,14 @@ int runPtyFrontend(const char *font,
             return commandLine(state.command); // Empty: the dialog says "A program".
         });
     }
+    // What the window says (refusals, names, errors): over the focused terminal for a while
+    // (not into it), in the title, on stderr, and in Messages... (the palette).
+    frontend::Notices windowNotices;
     const auto notify = [&](const std::string &text) {
         linkError = text; // Shown in the window title, like the other errors of the app.
         if (!text.empty()) {
             std::fprintf(stderr, "matterm: %s\n", text.c_str());
+            windowNotices.post(text);
         }
     };
     // A refusal the owner must see (a close or detach that did not happen): in a dialog too,
@@ -1501,6 +1506,12 @@ int runPtyFrontend(const char *font,
             {"session.save",
              "Save session as...",
              "Save the tabs and panes under a name",
+             std::nullopt,
+             {},
+             {}},
+            {"messages.show",
+             "Messages...",
+             "What matterm said lately (choose one to copy them all)",
              std::nullopt,
              {},
              {}},
@@ -2367,7 +2378,7 @@ int runPtyFrontend(const char *font,
                         }
                         if (p && restored.saved && !restored.saved->terminal.empty() &&
                             p->daemon->sessionId() != restored.saved->terminal) {
-                            p->v.note("its terminal is gone: a new one was started here");
+                            p->v.writeLine("its terminal is gone: a new one was started here");
                         }
                     }
                     if (report.tabs == 0) {
@@ -2529,6 +2540,30 @@ int runPtyFrontend(const char *font,
             }
             keepTerminals = true;
             running = false;
+        }
+        else if (id == "messages.show") {
+            // The window's notes and the focused terminal's, newest first.
+            std::vector<std::string> all(windowNotices.log().begin(), windowNotices.log().end());
+            if (const NativePane *focusedPane = workspace.focusedPane()) {
+                all.insert(all.end(), focusedPane->v.notices().log().begin(), focusedPane->v.notices().log().end());
+            }
+            std::vector<ui::PickList::Item> items;
+            for (auto it = all.rbegin(); it != all.rend(); ++it) {
+                items.push_back({*it, "", "messages.copy"});
+            }
+            wv.pushLayer(std::make_unique<ui::PickList>("Messages", std::move(items), "Nothing was said"));
+        }
+        else if (id == "messages.copy") {
+            std::string text;
+            for (const auto &m : windowNotices.log()) {
+                text += m + "\n";
+            }
+            if (const NativePane *focusedPane = workspace.focusedPane()) {
+                for (const auto &m : focusedPane->v.notices().log()) {
+                    text += m + "\n";
+                }
+            }
+            SDL_SetClipboardText(text.c_str());
         }
         else if (id == "tab.rename" && colon == std::string::npos) {
             const NativePane *only = singleDaemonPane();
@@ -2985,6 +3020,25 @@ int runPtyFrontend(const char *font,
                            "the tab shows the terminal's name");
                 handleAction("tab.rename:");
                 expectThat(only && only->name.empty(), "an empty name removes it again");
+                // matterm's own note goes over the live terminal, not into it.
+                if (only) {
+                    const auto screenOf = [](const TerminalModel &m) {
+                        std::string t;
+                        for (std::size_t y = 0; y < m.rows(); ++y)
+                            for (std::size_t x = 0; x < m.columns(); ++x) t += char(m.cell(x, y).codePoint & 0x7f);
+                        const auto c = m.cursor();
+                        return t + std::to_string(c.column) + "," + std::to_string(c.row);
+                    };
+                    const auto before = screenOf(only->v.model());
+                    only->v.note("smoke note");
+                    expectThat(screenOf(only->v.model()) == before && only->v.notices().visible() &&
+                                   *only->v.notices().visible() == "smoke note",
+                               "a note leaves a live terminal's screen and cursor alone and is shown over it");
+                    only->v.notices().clear();
+                }
+                handleAction("messages.show");
+                expectThat(wv.hasLayer(), "Messages... opens the list of notes");
+                wv.closeLayers();
                 workspace.select(shown);
             }
             smokeDetachedPane = workspace.focusedPaneId();
@@ -4439,7 +4493,9 @@ int runPtyFrontend(const char *font,
             NativePane *pane = workspace.pane(it->pane);
             const bool up = pane && (!pane->daemon || pane->daemon->session().state() == ClientSession::State::Running);
             if (up) {
-                pane->v.note(it->note);
+                // A terminal just started for a restored session: the line belongs in it
+                // (its shell's prompt comes after), so it stays in the history.
+                pane->v.writeLine(it->note);
                 if (!it->input.empty()) {
                     send(*pane, it->input);
                 }
@@ -4510,6 +4566,7 @@ int runPtyFrontend(const char *font,
             RenderFrame badgeFrame;
             PixelRect badgeRect;
             Palette badgePalette;
+            frontend::NoticeOverlay notice; // matterm's note over the terminal (frame points into it)
         };
         std::deque<Drawn> drawn; // Stable addresses: the frames point into their buffers.
         for (const auto &pp : plan.panes) {
@@ -4567,6 +4624,15 @@ int runPtyFrontend(const char *font,
             Drawn &d = drawn.emplace_back();
             d.plan = &pp;
             d.frame = std::move(frame);
+            // matterm's own note: drawn over the terminal, never written into it (the
+            // program's screen and cursor stay as it left them).
+            auto note = pane->v.notices().visible();
+            if (!note && pp.focused) {
+                note = windowNotices.visible();
+            }
+            if (note) {
+                d.notice.apply(d.frame, *note);
+            }
             d.palette = &pane->v.palette();
             d.steadyCursorVisible = steadyCursorVisible;
             if (pane->v.copyMode) {

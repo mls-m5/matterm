@@ -143,6 +143,15 @@ struct Slot {
         }
         return all;
     }
+    // The screen and what matterm said over it (notices are not written into a
+    // terminal whose program may go on).
+    std::string said() const {
+        std::string all = screen();
+        for (const auto &n : view->notices().log()) {
+            all += n + "\n";
+        }
+        return all;
+    }
 };
 bool contains(const std::string &text, const std::string &part) {
     return text.find(part) != std::string::npos;
@@ -289,7 +298,7 @@ TEST_CASE(
     const auto sentBefore = slot.channel.sent.size();
     slot.channel.deliver(Error{ErrorCode::Replaced, "session taken over"});
     EXPECT(slot.view->state() == TerminalView::State::Replaced);
-    EXPECT(contains(slot.screen(), "taken over"));
+    EXPECT(contains(slot.said(), "taken over"));
     EXPECT(!slot.view->reconnectAllowed());
     EXPECT(!slot.view->sendInput("x"));
     // The transport closing afterwards changes nothing, and nothing is sent.
@@ -308,7 +317,7 @@ TEST_CASE("An unavailable id is reported, never replaced by a new shell") {
     slot.channel.deliver(
         Error{ErrorCode::ResumeUnsupported, "session unavailable"});
     EXPECT(slot.view->state() == TerminalView::State::Unavailable);
-    EXPECT(contains(slot.screen(), "session unavailable"));
+    EXPECT(contains(slot.said(), "session unavailable"));
     EXPECT(!slot.view->reconnectAllowed());
     EXPECT(!slot.view->sendInput("x"));
     EXPECT(slot.session->state() == ClientSession::State::Failed);
@@ -321,7 +330,7 @@ TEST_CASE("A lost connection is a disconnect that may be retried") {
     slot.channel.lost(1006);
     EXPECT(slot.view->state() == TerminalView::State::Disconnected);
     EXPECT(slot.view->reconnectAllowed());
-    EXPECT(contains(slot.screen(), "disconnected"));
+    EXPECT(contains(slot.said(), "disconnected"));
     EXPECT(!slot.view->sendInput("x"));
     // Other server errors are failures too, but not a take-over.
     Slot limited;
@@ -368,7 +377,7 @@ TEST_CASE(
     slot.view->linkFailed("cannot open the connection");
     EXPECT(slot.view->state() == TerminalView::State::Disconnected);
     EXPECT(slot.view->reconnectAllowed());
-    EXPECT(contains(slot.screen(), "cannot open the connection"));
+    EXPECT(contains(slot.said(), "cannot open the connection"));
     // The first reason stands.
     slot.view->linkFailed("again");
     EXPECT(!contains(slot.screen(), "again"));
@@ -379,7 +388,7 @@ TEST_CASE("The owner can leave a notice in the terminal") {
     slot.connect();
     slot.output("text");
     slot.view->note("press Enter to close");
-    EXPECT(contains(slot.screen(), "[press Enter to close]"));
+    EXPECT(contains(slot.said(), "press Enter to close"));
     EXPECT(contains(slot.screen(), "text"));
     EXPECT(slot.view->state() == TerminalView::State::Live);
 }
@@ -424,7 +433,7 @@ TEST_CASE("The take-over notice can be worded by the owner of the view") {
     slot.output("kept");
     slot.channel.deliver(Error{ErrorCode::Replaced, "session taken over"});
     EXPECT(slot.view->state() == TerminalView::State::Replaced);
-    EXPECT(contains(slot.screen(), "controlled from another window. Press Enter to take it back"));
+    EXPECT(contains(slot.said(), "controlled from another window. Press Enter to take it back"));
     EXPECT(contains(slot.screen(), "kept"));
     EXPECT(!slot.view->sendInput("x"));
 }

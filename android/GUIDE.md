@@ -41,6 +41,9 @@ After that, connecting takes you straight to the terminal you used last.
   ● marks one that wrote something in the last few seconds, ▶ the one shown), a new terminal,
   paste, rename or end a terminal, and Disconnect. A name given on the desktop (Rename tab or
   Rename terminal) shows here, and one given here shows on the desktop's tab.
+- **Messages** from the app (connecting, a lost connection, reconnecting) appear in a small
+  box at the top right while a terminal is shown, and go after a few seconds; they never write
+  over what the program in the terminal drew. The side menu's Messages lists them all.
 - **The palette** (Cmd): type a few letters of what you want and press Enter. Everything is there:
   other terminals, new, rename, end, paste, select or copy all text, scroll to the top or bottom,
   text size, files, disconnect.

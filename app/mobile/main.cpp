@@ -15,6 +15,7 @@
 #endif
 #include "scriptedlink.h"
 #include "scriptedprogram.h"
+#include "notice.h"
 #include "sidemenu.h"
 #include "sshlink.h"
 #include "terminalmodel.h"
@@ -211,7 +212,7 @@ public:
                     // It can be taken back from where its output stopped here.
                     takenId_ = id;
                     say("This terminal is shown elsewhere now (" + streamWhy_ + ").");
-                    say("Enter: take it back. ≡ or Cmd: another one.");
+                    say("Shown elsewhere now. Enter: take it back. ≡ or Cmd: another one.", true);
                 }
                 else {
                     openTerminal(id, resumeOffset_); // Only what it wrote meanwhile comes.
@@ -395,6 +396,9 @@ public:
             }
             drawMenu();
         }
+    }
+    std::optional<std::string> notice() const override {
+        return notices_.visible();
     }
     const TerminalModel *overlay() const override {
         return paletteOpen_ ? palettePane_.model.get() : menuOpen_ ? menuPane_.model.get() : nullptr;
@@ -895,6 +899,7 @@ private:
         currentId_ = id;
         replayEnd_ = replayEnd;
         terminal_ = std::move(fresh);
+        notices_.clearLasting(); // Shown again: what Enter did no longer holds.
         updateMenu();
     }
 
@@ -1189,11 +1194,18 @@ private:
         ++attempts_;
         const int seconds = std::min(30, 1 << std::min(attempts_, 5));
         retryAt_ = SDL_GetTicks64() + Uint64(attempts_ == 1 ? 0 : seconds * 1000);
+        // A daemon terminal shown here continues where its output stopped once connected again:
+        // its screen (alternate screen, mouse modes, cursor) is left exactly as it is, and what
+        // happens is said over it. matmux draws its screen again by itself.
+        const bool resumes = tabs() && !currentId_.empty();
+        if (!resumes) {
+            screen_->print("\x1b[0m\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\r\n");
+        }
         state_ = State::Waiting;
-        screen_->print("\x1b[0m\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\r\n");
         say(why);
         say(attempts_ == 1 ? "Connecting again ..."
-                           : "Connecting again in " + std::to_string(seconds) + " s (Enter: now, Escape: stop).");
+                           : "Connecting again in " + std::to_string(seconds) + " s (Enter: now, Escape: stop).",
+            resumes);
     }
 
     // The last `count` lines with text on the screen, each ending in a line break.
@@ -1251,10 +1263,29 @@ private:
         }
     }
 
-    // A status line: on the screen (a program may soon draw over it) and kept for the menu's
-    // Messages.
-    void say(const std::string &text) {
-        screen_->print("\x1b[2m" + text + "\x1b[0m\r\n");
+    // Whether a program's screen is shown (a daemon terminal, or matmux in the ssh channel), or
+    // may be again: its output continues where it stopped, so matterm's own text must not go
+    // into it (it would move the program's cursor).
+    bool programShown() const {
+        if (state_ != State::Ssh && state_ != State::Waiting) {
+            return false;
+        }
+        if (tabs()) {
+            return terminal_ != nullptr || !currentId_.empty();
+        }
+        return state_ == State::Ssh && ssh_ && ssh_->connected();
+    }
+
+    // A status line, kept for the menu's Messages: on the screen while only the connection is
+    // shown; over it (never into it) while a program's screen is. `lasting`: until a terminal is
+    // shown again (what Enter does now).
+    void say(const std::string &text, bool lasting = false) {
+        if (programShown()) {
+            notices_.post(text, frontend::Notices::nowSeconds(), lasting);
+        }
+        else {
+            screen_->print("\x1b[2m" + text + "\x1b[0m\r\n");
+        }
         if (smoking_) {
             std::cout << "say: " << text << "\n";
         }
@@ -1321,6 +1352,7 @@ private:
     bool wasConnected_ = false;
     std::optional<mobile::Computer::Mode> modeOverride_; // Instead of the computer's own, this time.
     std::vector<std::string> messages_; // The status lines of the latest connection.
+    frontend::Notices notices_;         // Shown over a program's screen (say()).
     Uint64 messagesBegan_ = 0;
     // Tabs: the terminal shown, the questions out to the daemon, its terminals.
     std::unique_ptr<mobile::DaemonTerminal> terminal_;

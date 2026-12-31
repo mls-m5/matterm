@@ -100,6 +100,11 @@ public:
         return nullptr;
     }
     virtual void overlayTap(int /*column*/, int /*row*/) {}
+    // matterm's own note about the terminal shown ("connecting again ..."): drawn over it for a
+    // while, never into it, so the program's screen and cursor stay as it left them.
+    virtual std::optional<std::string> notice() const {
+        return std::nullopt;
+    }
     // A phone's app went to the background, or came back.
     virtual void appState(bool /*foreground*/) {}
     // With TerminalWindowConfig::hidden: run instead of the event loop; the result is the exit
