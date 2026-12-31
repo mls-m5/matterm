@@ -418,6 +418,11 @@ if(BUILD_TESTING)
     target_link_libraries(ttysnapshot_test PRIVATE mls_unit_test_main)
     target_link_libraries(ttysnapshot_test PRIVATE matterm::ttymatterm matterm::vt)
     add_test(NAME tty_snapshot COMMAND ttysnapshot_test)
+    # Daemon checkpoints: full replay vs checkpoint + rest (docs/tasks/daemon-checkpoints.md).
+    add_executable(checkpoint_equivalence_test checkpoint_equivalence_test.cpp)
+    target_link_libraries(checkpoint_equivalence_test PRIVATE mls_unit_test_main)
+    target_link_libraries(checkpoint_equivalence_test PRIVATE matterm::ttymatterm matterm::vt)
+    add_test(NAME checkpoint_equivalence COMMAND checkpoint_equivalence_test)
 
     file(GLOB CHAT_TESTS CONFIGURE_DEPENDS chat_*_test.cpp)
     add_executable(chat_test ${CHAT_TESTS})
