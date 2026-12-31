@@ -11,8 +11,11 @@ Two ways to get one:
   returns to the shell (and keeps what is in the editor); `medit FILE` is the same.
   `vim FILE` and `vi FILE`
   open the same editor with vim's keys, `nano` and `emacs` with medit's own, each
-  after a line that says it is medit. Without medit on the page these commands do
-  not exist and `vim` and friends keep their old answer.
+  after a line that says it is medit. With vim's keys `:w` saves, `:wq` and `:x`
+  save and return, `:q` and `:q!` return and leave unsaved changes behind (Ctrl+Q
+  keeps them). A note in the editor's corner says how to leave for the first few
+  seconds; Ctrl+W is the browser's and closes the tab. Without medit on the page
+  these commands do not exist and `vim` and friends keep their old answer.
 - **The page's own script**: a pane of its own, beside the focused terminal, below
   it or in a new tab. The page's other functions (commands, files, source
   locations that open in the editor) are in PAGE_API.md.

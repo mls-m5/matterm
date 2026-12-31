@@ -98,6 +98,39 @@ const check = (name, ok, detail) => {
   check('vim opens medit with vim\'s keys and says so', screen.includes('this is medit, with vim\'s keys') &&
     /\nvim text/.test(screen), JSON.stringify(screen.slice(-300)));
 
+  // ---- :wq saves and closes, :q leaves unsaved changes behind; a hint says how to leave ----
+  const openVim = async name => {
+    await page.keyboard.type('vim ' + name + '\n', { delay: 10 });
+    await page.waitForFunction(() => {
+      const e = document.querySelector('.matterm-editor');
+      return e && !e.hidden && e.querySelector('canvas');
+    }, null, { timeout: 15000 }).catch(() => {});
+    await page.waitForTimeout(500);
+  };
+  await openVim('wq.txt');
+  const hintText = await page.evaluate(() => {
+    const h = document.querySelector('.matterm-editor-hint');
+    return h ? h.textContent : null;
+  });
+  check('an editor opened from the terminal says how to leave it', hintText === 'Ctrl+Q or :q: back to the terminal',
+    JSON.stringify(hintText));
+  await page.keyboard.type('isaved by wq', { delay: 20 });
+  await page.keyboard.press('Escape');
+  await page.keyboard.type(':wq\n', { delay: 40 });
+  await page.waitForTimeout(700);
+  let left = await editors();
+  await openVim('q.txt');
+  await page.keyboard.type('ithrown away', { delay: 20 });
+  await page.keyboard.press('Escape');
+  await page.keyboard.type(':q\n', { delay: 40 });
+  await page.waitForTimeout(700);
+  left = left.concat(await editors());
+  await page.keyboard.type('cat wq.txt q.txt\n', { delay: 10 });
+  await page.waitForTimeout(500);
+  screen = await text();
+  check(':wq saves and closes, :q closes without saving', left.length === 0 && /\nsaved by wq/.test(screen) &&
+    !/\nthrown away/.test(screen) && screen.includes('q.txt: No such file'), JSON.stringify([left, screen.slice(-300)]));
+
   // ---- the page's API: a pane of its own ----
   const opened = await page.evaluate(async () => {
     const editor = await window.matterm.openEditor('notes.md', '# Notes\n', { where: 'right' });

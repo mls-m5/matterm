@@ -144,7 +144,17 @@
         }
         record.editor = editor;
         if (editor.onEscape) {
-          editor.onEscape(function () { escaped(record); });
+          // medit leaves the editor two ways: Escape with nothing to cancel
+          // (human keys only) and quit (:q, :q!, :wq, :x, the palette's quit).
+          // Quit closes it with what was last saved (:wq saved just before),
+          // as vim leaves unsaved changes behind; Ctrl+Q keeps them.
+          editor.onEscape(function (event) {
+            if (event && event.reason === "quit") {
+              setTimeout(function () { finish(record, kinds.closed, "", undefined, true); }, 0);
+            } else {
+              escaped(record);
+            }
+          });
         }
         if (editor.onOpen) {
           editor.onOpen(function (where) {
@@ -168,6 +178,7 @@
         });
         editor.onSave(function (text) {
           record.text = text;
+          record.saved = text;
           record.save.forEach(function (f) { f(text); });
           call("matterm_editor_event", null, ["number", "number", "string"],
             [record.id, kinds.saved, text]);
@@ -188,14 +199,14 @@
   // The editor's end, whoever ends it: the visitor (Ctrl+Q), the page
   // (close()), the terminal (its pane closed: gone()) or a failed load.
   // `tell`: the terminal is told (not when it asked).
-  function finish(record, kind, reason, tell) {
+  function finish(record, kind, reason, tell, discard) {
     if (record.closed) {
       return;
     }
     record.closed = true;
     if (record.editor) {
       try {
-        record.text = record.editor.text();
+        record.text = discard ? record.saved : record.editor.text();
       } catch (e) {
       }
       record.editor.destroy();
@@ -222,11 +233,27 @@
     record.closeHandlers.forEach(function (f) { f(record.text); });
   }
 
+  // A short note in the editor's corner for a few seconds: how to leave it
+  // (Ctrl+W is the browser's: it closes the tab).
+  function hint(record, text) {
+    if (!record.host) {
+      return;
+    }
+    const note = document.createElement("div");
+    note.className = "matterm-editor-hint";
+    note.setAttribute("role", "status");
+    note.textContent = text;
+    record.host.appendChild(note);
+    setTimeout(function () { note.classList.add("gone"); }, 5000);
+    setTimeout(function () { note.remove(); }, 6000);
+  }
+
   function newRecord(path, text, options) {
     const record = {
       id: ++lastId,
       path: String(path || "untitled.txt"),
       text: String(text || ""),
+      saved: String(text || ""), // What was last saved (or opened).
       options: options || {},
       host: null,
       editor: null,
@@ -292,6 +319,7 @@
         options = options || {};
         record.path = String(path);
         record.text = String(text || "");
+        record.saved = record.text;
         record.options = Object.assign({}, record.options, { readOnly: !!options.readOnly });
         record.goto = options.at ? [options.at.line | 0 || 1, options.at.column | 0 || 1] : null;
         if (record.editor) {
@@ -405,6 +433,8 @@
       }
       const record = newRecord(path, text, options);
       start(record);
+      hint(record, keymap === "vim" ? "Ctrl+Q or :q: back to the terminal"
+                                    : "Ctrl+Q: back to the terminal");
       return record.id;
     },
     // Where the editors are: "id x y w h;..." in the canvas' device pixels,

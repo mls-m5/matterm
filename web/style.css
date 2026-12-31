@@ -88,3 +88,10 @@ body.touch #window { bottom: 2.75rem; }
 .matterm-editor { position: absolute; z-index: 1; overflow: hidden;
   background: #1e1e1e; }
 .matterm-editor[hidden] { display: none; }
+/* How to leave an editor opened from the terminal: shown for a few seconds,
+   in reverse video (contrast, not colour), never taking a click. */
+.matterm-editor-hint { position: absolute; top: 6px; right: 10px; z-index: 2;
+  padding: 3px 8px; border-radius: 4px; font: 13px/1.4 system-ui, sans-serif;
+  color: #1e1e1e; background: #e8e8e8; pointer-events: none;
+  transition: opacity .8s; }
+.matterm-editor-hint.gone { opacity: 0; }
